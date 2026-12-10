@@ -1,9 +1,10 @@
 // Sample data for the Lightning screens until openswap's Lightning API lands. Every screen that
 // reads from here shows <PreviewNotice />; wiring the real API replaces this module.
-import { FlaskConical } from "lucide-react";
-import { useMemo } from "react";
+import { ChevronDown, FlaskConical } from "lucide-react";
+import { useMemo, useState } from "react";
 import { create } from "zustand";
 import { Notice } from "../components/ui/display";
+import { formatNumber } from "./wallet-format";
 import { chainName, useConnectionStore } from "../store/connection";
 
 export function PreviewNotice() {
@@ -40,32 +41,227 @@ export interface LightningRouterTerms {
   minSize: number;
   maxPay: number;
   maxReceive: number;
+  /** Mirrors `Offer.lightning`: routers without an LN node or with only one direction enabled. */
+  servesPay: boolean;
+  servesReceive: boolean;
 }
 
 export const SAMPLE_ROUTERS: LightningRouterTerms[] = [
-  { name: "router-7f3a91", baseFee: 120, feePct: 0.4, minSize: 10_000, maxPay: 2_100_000, maxReceive: 1_500_000 },
-  { name: "router-c02d18", baseFee: 80, feePct: 0.5, minSize: 20_000, maxPay: 900_000, maxReceive: 2_000_000 },
-  { name: "router-41be7c", baseFee: 200, feePct: 0.3, minSize: 50_000, maxPay: 5_000_000, maxReceive: 600_000 },
+  { name: "router-7f3a91", baseFee: 120, feePct: 0.4, minSize: 10_000, maxPay: 2_100_000, maxReceive: 1_500_000, servesPay: true, servesReceive: true },
+  { name: "router-c02d18", baseFee: 80, feePct: 0.5, minSize: 20_000, maxPay: 900_000, maxReceive: 2_000_000, servesPay: true, servesReceive: true },
+  { name: "router-41be7c", baseFee: 200, feePct: 0.3, minSize: 50_000, maxPay: 5_000_000, maxReceive: 600_000, servesPay: true, servesReceive: true },
+  { name: "router-9e14a0", baseFee: 100, feePct: 0.35, minSize: 10_000, maxPay: 1_800_000, maxReceive: 0, servesPay: true, servesReceive: false },
 ];
 
 export const routerFee = (terms: LightningRouterTerms, sats: number) =>
   Math.ceil(terms.baseFee + (sats * terms.feePct) / 100);
 
+export function routerFits(r: LightningRouterTerms, sats: number, direction: "pay" | "receive") {
+  const serves = direction === "pay" ? r.servesPay : r.servesReceive;
+  const max = direction === "pay" ? r.maxPay : r.maxReceive;
+  return serves && (sats <= 0 || (sats >= r.minSize && sats <= max));
+}
+
 /** Cheapest router whose limits fit the amount, or null when none does. */
-export function bestRouter(sats: number, direction: "pay" | "receive") {
+export function bestRouter(sats: number, direction: "pay" | "receive", exclude?: string | null) {
   const fits = SAMPLE_ROUTERS.filter(
-    (r) => sats >= r.minSize && sats <= (direction === "pay" ? r.maxPay : r.maxReceive),
+    (r) => r.name !== exclude && routerFits(r, sats, direction),
   );
   return fits.sort((a, b) => routerFee(a, sats) - routerFee(b, sats))[0] ?? null;
 }
 
-export const routerLimits = (direction: "pay" | "receive") => ({
-  min: Math.min(...SAMPLE_ROUTERS.map((r) => r.minSize)),
-  max: Math.max(...SAMPLE_ROUTERS.map((r) => (direction === "pay" ? r.maxPay : r.maxReceive))),
-});
+export function routerLimits(direction: "pay" | "receive", router?: LightningRouterTerms | null) {
+  if (router) {
+    return {
+      min: router.minSize,
+      max: direction === "pay" ? router.maxPay : router.maxReceive,
+    };
+  }
+  const eligible = SAMPLE_ROUTERS.filter((r) => (direction === "pay" ? r.servesPay : r.servesReceive));
+  return {
+    min: Math.min(...eligible.map((r) => r.minSize)),
+    max: Math.max(...eligible.map((r) => (direction === "pay" ? r.maxPay : r.maxReceive))),
+  };
+}
+
+export function LightningRouterPicker({
+  label = "Router",
+  direction,
+  amountSats,
+  selectedName,
+  resolved,
+  excludeName,
+  onSelect,
+}: {
+  label?: string;
+  direction: "pay" | "receive";
+  amountSats: number;
+  selectedName: string | null;
+  resolved: LightningRouterTerms | null;
+  excludeName?: string | null;
+  onSelect: (name: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[12.5px] font-medium text-muted">{label}</span>
+        <span className="font-mono text-[10.5px] text-subtle">
+          {selectedName ? "Manual" : "Auto"}
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex items-center justify-between gap-3 rounded-control border border-line bg-surface-raised px-3.5 py-2.5 text-left text-[12px] outline-none transition-colors hover:border-line-strong focus-visible:shadow-ring"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          {!selectedName && resolved && (
+            <span className="rounded-pill border border-success/45 bg-success/[0.08] px-2 py-0.5 font-mono text-[9.5px] uppercase tracking-[0.12em] text-success">
+              Auto
+            </span>
+          )}
+          {resolved ? (
+            <span className="truncate font-mono text-foreground">{resolved.name}</span>
+          ) : (
+            <span className="truncate text-subtle">
+              {selectedName ?? "Auto — choose a router"}
+            </span>
+          )}
+        </span>
+        <span className="flex flex-none items-center gap-2">
+          {resolved && (
+            <span className="font-mono text-[11px] text-subtle">
+              {resolved.feePct}% + {resolved.baseFee} sats
+            </span>
+          )}
+          <ChevronDown
+            size={14}
+            strokeWidth={2}
+            className={`text-subtle transition-transform ${open ? "rotate-180" : ""}`}
+          />
+        </span>
+      </button>
+
+      {open && (
+        <div className="flex max-h-56 flex-col divide-y divide-line overflow-y-auto rounded-control border border-line-strong bg-surface-raised">
+          <button
+            type="button"
+            onClick={() => {
+              onSelect(null);
+              setOpen(false);
+            }}
+            className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-[12px] outline-none hover:bg-[var(--color-hover)] ${
+              selectedName === null ? "bg-[var(--color-hover)]" : ""
+            }`}
+          >
+            <span className="font-medium text-foreground">Auto (cheapest online router)</span>
+            <span className="font-mono text-[10.5px] text-subtle">Recommended</span>
+          </button>
+          {SAMPLE_ROUTERS.map((r) => {
+            const excluded = r.name === excludeName;
+            const serves = direction === "pay" ? r.servesPay : r.servesReceive;
+            const max = direction === "pay" ? r.maxPay : r.maxReceive;
+            const inRange = amountSats <= 0 || (amountSats >= r.minSize && amountSats <= max);
+            const disabled = excluded || !serves;
+            const reason = excluded
+              ? "Used by another hop"
+              : !serves
+                ? `Does not serve ${direction === "pay" ? "Pay" : "Receive"}`
+                : !inRange
+                  ? `Limit ${formatNumber(r.minSize)}–${formatNumber(max)} sats`
+                  : null;
+            return (
+              <button
+                key={r.name}
+                type="button"
+                disabled={disabled}
+                onClick={() => {
+                  onSelect(r.name);
+                  setOpen(false);
+                }}
+                className={`flex flex-col gap-1 px-3.5 py-2.5 text-left outline-none hover:bg-[var(--color-hover)] disabled:cursor-not-allowed disabled:opacity-45 ${
+                  selectedName === r.name ? "bg-[var(--color-hover)]" : ""
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[12px] text-foreground">{r.name}</span>
+                  <span className="font-mono text-[11px] text-muted">
+                    {r.feePct}% + {r.baseFee} sats
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-subtle">
+                  <span>
+                    {serves
+                      ? `${formatNumber(r.minSize)}–${formatNumber(max)} sats`
+                      : "Unavailable for this direction"}
+                  </span>
+                  {reason && <span className="text-warning">{reason}</span>}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** The on-chain leg's mining fee, at a sample 2 sat/vB. */
 export const SAMPLE_NETWORK_FEE = 420;
+
+export interface PreviewLightningTx {
+  id: string;
+  direction: "pay" | "receive";
+  amountSats: number;
+  feeSats: number;
+  description: string | null;
+  router: string;
+  /** Unix timestamp in seconds, matching `TxSummary.time`. */
+  timestamp: number;
+}
+
+interface PreviewLightningHistoryState {
+  items: PreviewLightningTx[];
+  record: (entry: PreviewLightningTx) => void;
+}
+
+export const usePreviewLightningHistory = create<PreviewLightningHistoryState>((set) => ({
+  items: [],
+  record: (entry) =>
+    set((s) => (s.items.some((x) => x.id === entry.id) ? s : { items: [entry, ...s.items] })),
+}));
+
+/** Mirrors `openswap::taker::LnRoutedSwapReport` for preview routed swaps. */
+export interface PreviewLightningSwapReport {
+  swapId: string;
+  routers: string[];
+  routerFees: { name: string; feeSats: number }[];
+  sentSats: number;
+  receivedSats: number;
+  onchainFeeSats: number;
+  fundingOutpoint: string;
+  claimTxid: string;
+  minConfirmations: number;
+  durationSeconds: number;
+  completedAt: number;
+}
+
+interface PreviewLightningReportsState {
+  reports: PreviewLightningSwapReport[];
+  record: (report: PreviewLightningSwapReport) => void;
+}
+
+export const usePreviewLightningReports = create<PreviewLightningReportsState>((set) => ({
+  reports: [],
+  record: (report) =>
+    set((s) =>
+      s.reports.some((r) => r.swapId === report.swapId)
+        ? s
+        : { reports: [report, ...s.reports] },
+    ),
+}));
 
 const INVOICE_PREFIX: Record<string, string> = {
   bitcoin: "lnbc",

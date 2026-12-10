@@ -66,8 +66,7 @@ import { NowPanel, Vitals } from "./circuit/panels";
 import { useSwapCircuit } from "./circuit/useSwapCircuit";
 import { RecoveryCard, SwapReportsCard } from "./SwapSideCards";
 import { RouteBuilder } from "./RouteBuilder";
-import { LightningPay } from "./LightningPay";
-import { LightningReceive } from "./LightningReceive";
+import { LightningRoutedSwap } from "./LightningRoutedSwap";
 import { estimateRouterFee, estimateRouteRouterFees } from "../../lib/market-format";
 import { classifySpendType, formatDuration, formatNumber, formatUnitAmount, type Unit, useUnitAmount } from "../../lib/wallet-format";
 import { RECOVERY_UI_ENABLED } from "../../store/recovery";
@@ -136,17 +135,16 @@ function Elapsed({
   return <>{elapsedLabel(startedAt)}</>;
 }
 
-type Mode = "coinswap" | "pay" | "receive";
-const MODES: { value: Mode; label: string }[] = [
+type SwapMode = "coinswap" | "lightning";
+const SWAP_MODES: { value: SwapMode; label: string }[] = [
   { value: "coinswap", label: "Coinswap" },
-  { value: "pay", label: "Pay invoice" },
-  { value: "receive", label: "Receive" },
+  { value: "lightning", label: "Lightning swap" },
 ];
 
 export function SwapPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const mode = MODES.find((m) => m.value === searchParams.get("mode"))?.value ?? "coinswap";
+  const swapMode: SwapMode = searchParams.get("mode") === "lightning" ? "lightning" : "coinswap";
   const pushToast = useToastStore((s) => s.push);
   const walletSyncStatus = useWalletCacheStore((s) => s.syncStatus);
   const walletSyncError = useWalletCacheStore((s) => s.syncError);
@@ -1237,38 +1235,39 @@ export function SwapPage() {
     );
   }
 
-  const header = (
+  const swapHeader = (
     <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 pb-4">
       <div>
         <h1 className="font-header text-[26px] font-bold text-foreground">
           Initiate Swap
         </h1>
         <p className="mt-1 text-[13.5px] text-muted">
-          {mode === "coinswap"
+          {swapMode === "coinswap"
             ? "Route a private Bitcoin swap through multiple routers over Tor."
-            : "Pay and receive over Lightning, settled on-chain with a router."}
+            : "Swap on-chain Bitcoin privately through two routers over Lightning."}
         </p>
       </div>
       <SegmentedToggle
         groupId="swap-mode"
-        value={mode}
+        value={swapMode}
         onChange={(next) => setSearchParams(next === "coinswap" ? {} : { mode: next }, { replace: true })}
-        options={MODES}
+        options={SWAP_MODES}
       />
     </div>
   );
 
-  if (mode !== "coinswap")
+  if (swapMode === "lightning") {
     return (
       <div className="flex h-full flex-col overflow-y-auto px-8 pb-8 pt-2">
-        {header}
-        {mode === "pay" ? <LightningPay /> : <LightningReceive />}
+        {swapHeader}
+        <LightningRoutedSwap />
       </div>
     );
+  }
 
   return (
     <div className="flex h-full flex-col overflow-y-auto px-8 pb-8 pt-2">
-      {header}
+      {swapHeader}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
         <Card className="flex flex-col gap-5 border-line-strong p-6">
