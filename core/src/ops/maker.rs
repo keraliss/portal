@@ -476,6 +476,7 @@ pub async fn init_maker(
         network_port,
         wallet_encrypted: Some(true),
         has_bond: None,
+        lightning_warning: None,
     })
 }
 
@@ -964,6 +965,11 @@ pub async fn start_maker(
         .ok_or_else(|| AppError::maker_not_found(&router_id))?;
     // Another Portal on this machine may have confirmed the phrase since this one last looked.
     entry.phrase_unsaved = false;
+    if server.lightning.is_none()
+        && (entry.settings.ldk_server_url.is_some() || !server.ln_swaps.lock()?.is_empty())
+    {
+        log::warn!("Router {router_id} started without a Lightning connection. Check the node settings and restart the router.");
+    }
     entry.runtime = Some(MakerRuntime {
         server,
         thread: None,
@@ -1159,11 +1165,16 @@ pub async fn stop_maker(state: &Arc<AppState>, router_id: String) -> Result<(), 
                 "router is not running",
             ));
         }
-        entry.phase = MakerPhase::Stopping;
         let runtime = entry
             .runtime
             .as_mut()
             .ok_or_else(AppError::maker_not_initialized)?;
+        let swaps = runtime.server.ln_swaps.lock()?;
+        // A disconnected router has no watchdog. Allow a restart to repair it.
+        if runtime.server.lightning.is_some() && !swaps.is_empty() {
+            return Err(AppError::new(ErrorCode::RouterBusy, format!("Cannot stop this router. Lightning swaps still being monitored: {}. Keep it running until they settle.", swaps.len())));
+        }
+        entry.phase = MakerPhase::Stopping;
         runtime.server.shutdown.store(true, Ordering::Relaxed);
         runtime.thread.take()
     };
@@ -1243,8 +1254,25 @@ pub fn get_maker_status(
         ))
         .ok()
     });
+    let lightning_warning = if let Some(runtime) = entry
+        .runtime
+        .as_ref()
+        .filter(|r| r.server.lightning.is_none())
+    {
+        let count = runtime.server.ln_swaps.lock()?.len();
+        if count > 0 {
+            Some(format!("Lightning disconnected. Unmonitored Lightning swaps: {count}. Reconnect the node and restart the router immediately."))
+        } else if entry.settings.ldk_server_url.is_some() {
+            Some("Lightning configured but disconnected. Check the node settings and restart this router.".into())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     Ok(MakerStatusDto {
         router_id,
+        lightning_warning,
         phase: entry.phase.clone(),
         running,
         tor_address,

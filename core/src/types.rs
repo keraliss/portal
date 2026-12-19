@@ -874,6 +874,9 @@ pub struct MakerSettingsDto {
     pub control_port: u16,
     pub fidelity_amount: u64,
     pub fidelity_timelock: u32,
+    /// Absent in older clients, which must preserve the router's transport policy.
+    #[serde(default)]
+    pub require_bip324: Option<bool>,
     // Registrations saved before this field existed; `config.toml` overrides it on load anyway.
     #[serde(default = "crate::ops::maker_settings::default_fidelity_feerate")]
     pub fidelity_feerate: f64,
@@ -913,6 +916,7 @@ impl MakerSettingsDto {
             amount_relative_fee_pct: c.amount_relative_fee_pct,
             time_relative_fee_pct: c.time_relative_fee_pct,
             data_dir: Some(data_dir.display().to_string()),
+            require_bip324: None,
             ldk_server_url: c.ldk_server_url.clone(),
             ldk_api_key_path: c.ldk_api_key_path.clone(),
             ldk_tls_cert_path: c.ldk_tls_cert_path.clone(),
@@ -986,6 +990,30 @@ pub struct RouterLightningSwapDto {
     pub phase: String,
     pub amount: u64,
     pub fee: u64,
+    pub locktime: u16,
+    pub funding_outpoint: Option<String>,
+    pub funding_height: Option<u32>,
+    pub authorized_height: Option<u32>,
+    pub refund_txid: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LightningInvoiceDto {
+    pub payment_hash: String,
+    pub network: String,
+    pub amount_msat: Option<u64>,
+    pub description: Option<String>,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LightningPaymentStatus {
+    Pending,
+    Settled,
+    Failed,
+    Unknown,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1071,6 +1099,8 @@ pub struct MakerPhaseEvent {
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MakerStatusDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lightning_warning: Option<String>,
     pub router_id: String,
     pub phase: MakerPhase,
     pub running: bool,
@@ -1219,4 +1249,85 @@ pub struct BlocklistImportDto {
     pub added: usize,
     pub updated: usize,
     pub rejected: Vec<BlocklistRejectDto>,
+}
+
+// ---------------------------------------------------------------------------
+// Wallet routed Lightning swaps
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LightningSwapRequest {
+    /// On-chain amount the wallet receives back from the second router.
+    pub amount_sats: u64,
+    pub first_router: String,
+    pub second_router: String,
+    pub min_confirmations: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LightningSwapReportDto {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
+    pub swap_id: String,
+    pub first_router: String,
+    pub second_router: String,
+    pub sent_sats: u64,
+    pub received_sats: u64,
+    pub first_fee_sats: u64,
+    pub second_fee_sats: u64,
+    pub funding_outpoint: String,
+    pub claim_txid: String,
+    pub min_confirmations: u32,
+    pub duration_seconds: u64,
+    pub completed_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightningSwapPhaseDto {
+    Negotiating,
+    Funding,
+    Routing,
+    Claiming,
+    Finished,
+    Failed,
+}
+
+impl LightningSwapPhaseDto {
+    pub fn is_running(self) -> bool {
+        matches!(
+            self,
+            Self::Negotiating | Self::Funding | Self::Routing | Self::Claiming
+        )
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LightningSwapProgressDto {
+    pub swap_id: Option<String>,
+    pub phase: LightningSwapPhaseDto,
+    pub amount_sats: u64,
+    pub first_router: Option<String>,
+    pub second_router: Option<String>,
+    pub min_confirmations: u32,
+    pub funding_outpoint: Option<String>,
+    pub claim_txid: Option<String>,
+    pub error: Option<String>,
+    pub report: Option<LightningSwapReportDto>,
+    pub started_at: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingLightningSwapDto {
+    pub swap_id: String,
+    pub direction: String,
+    pub locktime: u16,
+    pub funding_outpoint: Option<String>,
+    pub value_sat: Option<u64>,
+    pub holds_preimage: bool,
+    pub claim_authorized: bool,
 }

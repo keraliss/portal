@@ -18,8 +18,10 @@ import { BlocklistCard } from "../../components/app/BlocklistCard";
 import { sendConfirmations, usePendingSendsStore } from "../../store/pending-sends";
 import { useWalletCacheStore } from "../../store/wallet-cache";
 import { formatTimestamp } from "../../components/ui/report";
-import type { TxSummary } from "../../api/types";
-import { type PreviewLightningTx, usePreviewLightningHistory } from "../../lib/lightning-preview";
+import { Link } from "react-router-dom";
+import { listLightningSwapReports } from "../../api/commands";
+import { subscribe } from "../../api/transport";
+import type { LightningSwapReport, TxSummary } from "../../api/types";
 import {
   classifySpendType,
   classifyTransactionType,
@@ -33,7 +35,7 @@ type UtxoFilter = "all" | "regular" | "contract" | "swap";
 type TxFilter = "all" | "received" | "sent" | "swap" | "lightning";
 type HistoryRow =
   | { kind: "onchain"; tx: TxSummary }
-  | { kind: "lightning"; tx: PreviewLightningTx };
+  | { kind: "lightning"; tx: LightningSwapReport };
 type TxSortKey = "newest" | "amount";
 type SortDir = "asc" | "desc";
 
@@ -56,7 +58,8 @@ export function WalletPage() {
   const balances = useWalletCacheStore((s) => s.balances);
   const utxos = useWalletCacheStore((s) => s.utxos);
   const transactions = useWalletCacheStore((s) => s.transactions);
-  const lightningHistory = usePreviewLightningHistory((s) => s.items);
+  const [lightningHistory, setLightningHistory] = useState<LightningSwapReport[] | null>(null);
+  const [lightningError, setLightningError] = useState(false);
   const syncStatus = useWalletCacheStore((s) => s.syncStatus);
   const syncError = useWalletCacheStore((s) => s.syncError);
   const lastSuccessfulSyncAt = useWalletCacheStore((s) => s.lastSuccessfulSyncAt);
@@ -148,26 +151,49 @@ export function WalletPage() {
     });
   }, [utxos, utxoFilter]);
 
+  useEffect(() => {
+    if (txFilter !== "lightning") return;
+    let active = true;
+    async function load() {
+      try {
+        const reports = await listLightningSwapReports();
+        if (active) {
+          setLightningHistory(reports);
+          setLightningError(false);
+        }
+      } catch {
+        if (active) setLightningError(true);
+      }
+    }
+    setLightningHistory(null);
+    setLightningError(false);
+    void load();
+    const unlisten = subscribe<string>("ln-swap://finished", load);
+    return () => {
+      active = false;
+      void unlisten.then((stop) => stop());
+    };
+  }, [walletPath, txFilter]);
+
   const filteredTx = useMemo<HistoryRow[]>(() => {
-    // Preview Lightning rows stay isolated under the Lightning filter until real history lands,
-    // so a real wallet's on-chain All / Sent / Received lists never mix with sample entries.
     const rows: HistoryRow[] =
       txFilter === "lightning"
-        ? lightningHistory.map((tx) => ({ kind: "lightning", tx }))
+        ? (lightningHistory ?? []).map((tx) => ({ kind: "lightning", tx }))
         : (txFilter === "all"
             ? transactions
             : transactions.filter((tx) => getTransactionKind(tx.category, tx.label, tx.amountSats) === txFilter)
           ).map((tx) => ({ kind: "onchain", tx }));
     const dir = sortDir[txSort] === "asc" ? 1 : -1;
     if (txSort === "amount") {
-      rows.sort((a, b) => (Math.abs(a.tx.amountSats) - Math.abs(b.tx.amountSats)) * dir);
+      const amount = (row: HistoryRow) => row.kind === "lightning" ? row.tx.receivedSats : Math.abs(row.tx.amountSats);
+      rows.sort((a, b) => (amount(a) - amount(b)) * dir);
     } else {
       // By when Portal first saw it, the time each row shows. Without that, a transaction
       // still in the mempool has no time — the Electrum backend reports 0 until a block
       // carries it — but it is the newest thing there is, so it sorts after any real timestamp
       // rather than before 1970.
       const at = (row: HistoryRow) =>
-        row.kind === "lightning" ? row.tx.timestamp : row.tx.firstSeen ?? (row.tx.time || Number.POSITIVE_INFINITY);
+        row.kind === "lightning" ? row.tx.completedAt : row.tx.firstSeen ?? (row.tx.time || Number.POSITIVE_INFINITY);
       rows.sort((a, b) => (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1) * dir);
     }
     return rows;
@@ -419,13 +445,13 @@ export function WalletPage() {
             {/* Placeholders only while there is nothing to show yet. A refresh over existing
                 rows keeps them: swapping real history for skeletons on every poll would read
                 as the list emptying and refilling. */}
-            {filteredTx.length === 0 && (txFilter === "lightning" || pendingSends.length === 0) && txFilter !== "lightning" && historyPending && (
+            {filteredTx.length === 0 && pendingSends.length === 0 && txFilter !== "lightning" && historyPending && (
               <SkeletonRows count={4} />
             )}
             {filteredTx.length === 0 && (txFilter === "lightning" || (pendingSends.length === 0 && !historyPending)) && (
               <p className="px-3 py-6 text-center text-[13px] text-subtle">
                 {txFilter === "lightning"
-                  ? "No Lightning payments yet."
+                  ? lightningError ? "Could not load Lightning reports." : lightningHistory ? "No completed Lightning swaps yet." : "Loading Lightning reports…"
                   : historyStatus === "error"
                     ? `Transaction history unavailable: ${historyError ?? "Electrum query failed."}`
                     : syncStatus === "error"
@@ -438,40 +464,24 @@ export function WalletPage() {
             {filteredTx.map((row) => {
               if (row.kind === "lightning") {
                 const { tx } = row;
-                const isReceive = tx.direction === "receive";
                 return (
-                  <div key={`ln:${tx.id}`} className="flex flex-col gap-1.5 px-3 py-3 text-left">
-                    <span className="flex items-start gap-2.5">
-                      <span
-                        className={`flex h-[34px] w-[34px] flex-none items-center justify-center rounded-control border ${
-                          isReceive
-                            ? "border-success/45 bg-success/[0.08] text-success"
-                            : "border-danger/45 bg-danger/[0.08] text-danger"
-                        }`}
-                      >
-                        <Zap size={17} strokeWidth={2} />
-                      </span>
-                      <span className="min-w-0 flex-1 pt-0.5">
-                        <span className="block truncate text-[12px] font-medium text-foreground">
-                          {tx.description ?? (isReceive ? "Lightning receive" : "Lightning payment")}
-                        </span>
-                        <span className="block font-mono text-[10.5px] text-subtle">
-                          via {tx.router} · fee <SatsAmount sats={tx.feeSats} />
-                        </span>
+                  <Link
+                    key={tx.swapId}
+                    to={`/swap/reports/lightning/${encodeURIComponent(tx.swapId)}`}
+                    className="flex flex-wrap items-center justify-between gap-3 px-3 py-3 hover:bg-[var(--color-hover)]"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Zap size={17} className="text-primary" />
+                      <span className="flex flex-col gap-1">
+                        <span className="text-[12px] font-medium text-foreground">Routed Lightning swap</span>
+                        <span className="text-[10.5px] text-subtle">{formatTimestamp(tx.completedAt)}</span>
                       </span>
                     </span>
-                    <span className="flex items-center justify-between gap-3 pl-[44px]">
-                      <span className="flex flex-wrap items-center gap-2">
-                        <Pill label="LIGHTNING" className={TYPE_PILL_CLASS.Swap} />
-                        <Pill label="PREVIEW" className={TYPE_PILL_CLASS.Contract} />
-                        <span className="font-mono text-[10.5px] text-subtle">{formatTimestamp(tx.timestamp)}</span>
-                      </span>
-                      <SatsAmount
-                        sats={tx.amountSats}
-                        className={`text-[13px] font-semibold ${isReceive ? "text-success" : "text-danger"}`}
-                      />
+                    <span className="flex flex-col items-end gap-1 text-[11px] text-muted">
+                      <span>Before claim fee <SatsAmount sats={tx.receivedSats} className="text-foreground" /></span>
+                      <span>Router fees <SatsAmount sats={tx.firstFeeSats + tx.secondFeeSats} /></span>
                     </span>
-                  </div>
+                  </Link>
                 );
               }
               const { tx } = row;

@@ -168,7 +168,7 @@ function OverviewPanel({
   const total = balances
     ? balances.regular + balances.swap + balances.contract + balances.fidelity
     : 0;
-  const earnings = reports?.reduce((sum, report) => sum + report.feeEarnedSats, 0);
+  const earnings = reports ? earnedFees(reports) : undefined;
   return (
     <div className="space-y-4">
       {balances ? (
@@ -331,6 +331,10 @@ function OverviewPanel({
   );
 }
 
+function earnedFees(reports: RouterSwapReportSummary[]) {
+  return reports.reduce((total, r) => r.status === "success" ? total + r.feeEarnedSats : total, 0);
+}
+
 function ReportList({
   routerId,
   reports,
@@ -338,16 +342,34 @@ function ReportList({
   routerId: string;
   reports: RouterSwapReportSummary[] | null;
 }) {
+  const [from, setFrom] = useState("");
+  const [through, setThrough] = useState("");
+  const invalid = !!through && from > through;
+  const start = from ? Date.parse(from) / 1000 : 0;
+  const end = through ? Date.parse(through) / 1000 + 86400 : Infinity;
+  const filtered = reports?.filter((r) => r.endTimestamp >= start && r.endTimestamp < end);
   return (
     <Card className="border-line-strong">
-      <div className="flex items-center justify-between border-b border-line px-5 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-4">
         <h2 className="font-header text-[14px] font-bold">Swap reports</h2>
         {reports && (
           <span className="font-mono text-[10.5px] uppercase tracking-[0.18em] text-subtle">
-            {reports.length} reports
+            {filtered?.length} of {reports.length} reports
           </span>
         )}
       </div>
+      {!!reports?.length && (
+        <div className="flex flex-wrap items-end gap-3 border-b border-line px-5 py-3 text-[12px]">
+          <TextField type="date" label="From (UTC)" value={from} onChange={(e) => setFrom(e.target.value)} />
+          <TextField type="date" label="Through (UTC)" value={through} onChange={(e) => setThrough(e.target.value)} />
+          {(from || through) && (
+            <Button size="sm" variant="secondary" onClick={() => { setFrom(""); setThrough(""); }}>Clear</Button>
+          )}
+          {!invalid && filtered && (
+            <span className="mb-2 ml-auto text-muted">Fees earned <SatsAmount sats={earnedFees(filtered)} /></span>
+          )}
+        </div>
+      )}
       {reports === null ? (
         <p className="p-8 text-center text-[12px] text-subtle">
           Reports are kept inside the router's wallet. Start the router to see them.
@@ -356,9 +378,16 @@ function ReportList({
         <p className="p-8 text-center text-[12px] text-subtle">
           Completed router swaps will appear here.
         </p>
+      ) : !filtered?.length ? (
+        <p className="p-8 text-center text-[12px] text-subtle">
+          {invalid ? "Choose an end date on or after the start date." : "No swaps ended in this date range."}
+        </p>
       ) : (
         <div className="divide-y divide-line">
-          {reports.slice(0, 10).map((report) => (
+          {filtered.length > 10 && (
+            <p className="px-5 py-2 text-[12px] text-muted">Showing the latest 10. Fees include all matching reports.</p>
+          )}
+          {filtered.slice(0, 10).map((report) => (
             <Link
               key={report.swapId}
               to={`/router/${encodeURIComponent(routerId)}/report/${encodeURIComponent(report.swapId)}`}
@@ -374,7 +403,7 @@ function ReportList({
                 {report.status}
               </span>
               <strong className="whitespace-nowrap font-mono text-[12px] text-success">
-                +<SatsAmount sats={report.feeEarnedSats} />
+                {report.status === "success" ? <SatsAmount sats={report.feeEarnedSats} /> : "—"}
               </strong>
             </Link>
           ))}
@@ -675,7 +704,7 @@ function WalletPanel({
         />
       </div>
       {txMode === "lightning" ? (
-        <RouterLightningTx routerId={routerId} onOpenSettings={onOpenSettings} />
+        <RouterLightningTx key={routerId} routerId={routerId} onOpenSettings={onOpenSettings} />
       ) : (
         <>
           <div className="grid flex-none grid-cols-2 gap-4 max-[900px]:grid-cols-1">
@@ -878,6 +907,7 @@ const EDITABLE_SETTING_KEYS = [
 type EditableSettingKey = (typeof EDITABLE_SETTING_KEYS)[number];
 type SettingsForm = Record<EditableSettingKey, string> & {
   name: string;
+  requireBip324: boolean;
   ldkServerUrl: string;
   ldkApiKeyPath: string;
   ldkTlsCertPath: string;
@@ -889,6 +919,7 @@ function settingsToForm(settings: RouterSettings): SettingsForm {
       EDITABLE_SETTING_KEYS.map((key) => [key, String(settings[key])]),
     ) as Record<EditableSettingKey, string>),
     name: settings.name,
+    requireBip324: settings.requireBip324 ?? false,
     ldkServerUrl: settings.ldkServerUrl ?? "",
     ldkApiKeyPath: settings.ldkApiKeyPath ?? "",
     ldkTlsCertPath: settings.ldkTlsCertPath ?? "",
@@ -939,6 +970,7 @@ function parseSettingsForm(
     ...settings,
     ...values,
     name: form.name.trim(),
+    requireBip324: form.requireBip324,
     ldkServerUrl: opt(form.ldkServerUrl),
     ldkApiKeyPath: opt(form.ldkApiKeyPath),
     ldkTlsCertPath: opt(form.ldkTlsCertPath),
@@ -1020,6 +1052,7 @@ function SettingsPanel({
   const error = typeof parsed === "string" ? parsed : crateError;
   const dirty =
     form.name !== settings.name ||
+    form.requireBip324 !== (settings.requireBip324 ?? false) ||
     form.ldkServerUrl !== (settings.ldkServerUrl ?? "") ||
     form.ldkApiKeyPath !== (settings.ldkApiKeyPath ?? "") ||
     form.ldkTlsCertPath !== (settings.ldkTlsCertPath ?? "") ||
@@ -1264,6 +1297,30 @@ function SettingsPanel({
           </div>
         </SettingsSection>
       </div>
+      <SettingsSection
+        title="Router connections"
+        subtitle="Changes take effect when the router restarts."
+      >
+        <label className="col-span-2 flex items-start gap-3 text-[13px]">
+          <input
+            type="checkbox"
+            className="mt-1 accent-primary"
+            checked={form.requireBip324}
+            disabled={transitioning || saving}
+            onChange={(event) => {
+              const required = event.currentTarget.checked;
+              setForm((current) => ({ ...current, requireBip324: required }));
+            }}
+          />
+          <span>
+            Require BIP324 encryption
+            <span className="mt-1 block text-[12px] text-muted">
+              Reject plaintext connections, including connections from older wallets.
+              Leave this off to accept both encrypted and plaintext sessions.
+            </span>
+          </span>
+        </label>
+      </SettingsSection>
       <SettingsSection
         title="Lightning node"
         subtitle="Connect this router to a running Lightning node (takes effect at the next router start)"
@@ -1661,6 +1718,9 @@ export function RouterWorkspacePage() {
             )}
           </div>
         </header>
+        {status.lightningWarning && (
+          <Notice tone="warning" className="mt-4">{status.lightningWarning}</Notice>
+        )}
         {phase === "starting" && status.hasBond && (
           // The bond was broadcast during setup; until it confirms the router runs but no
           // wallet can find it, and nothing else signals that.
@@ -1734,6 +1794,7 @@ export function RouterWorkspacePage() {
           )}
           {tab === "lightning" && (
             <RouterLightningPanel
+              key={id}
               routerId={id}
               running={running}
               onOpenSettings={() => setSearchParams({ tab: "settings" })}

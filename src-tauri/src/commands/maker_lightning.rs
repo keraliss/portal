@@ -8,7 +8,7 @@ use std::sync::Arc;
 use portal_core::error::AppError;
 use portal_core::ops::maker_lightning;
 use portal_core::state::AppState;
-use portal_core::types::{RouterLightningDto, RouterLightningInvoiceDto};
+use portal_core::types::{LightningPaymentStatus, RouterLightningDto, RouterLightningInvoiceDto};
 
 #[tauri::command]
 pub async fn get_maker_lightning(
@@ -16,6 +16,25 @@ pub async fn get_maker_lightning(
     router_id: String,
 ) -> Result<RouterLightningDto, AppError> {
     maker_lightning::get_maker_lightning(&state, router_id).await
+}
+
+#[tauri::command]
+pub async fn recover_maker_lightning_swaps(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    router_id: String,
+) -> Result<usize, AppError> {
+    crate::native::ensure_main_window(&window)?;
+    maker_lightning::recover_maker_lightning_swaps(&state, router_id).await
+}
+
+#[tauri::command]
+pub async fn get_maker_lightning_payment(
+    state: tauri::State<'_, Arc<AppState>>,
+    router_id: String,
+    payment_hash: String,
+) -> Result<LightningPaymentStatus, AppError> {
+    maker_lightning::get_maker_lightning_payment(&state, router_id, payment_hash).await
 }
 
 #[tauri::command]

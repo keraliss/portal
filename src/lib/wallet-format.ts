@@ -252,3 +252,10 @@ export function formatBlockWait(blocks: number): string {
   if (minutes < 90) return `about ${minutes} minutes`;
   return `about ${Math.round(minutes / 60)} hours`;
 }
+
+export function parsePositiveSats(input: string): number | null {
+  const text = input.trim();
+  if (!/^(?:\d+|\d{1,3}([,_ ])\d{3}(?:\1\d{3})*)$/.test(text)) return null;
+  const amount = Number(text.replace(/[,_ ]/g, ""));
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
+}

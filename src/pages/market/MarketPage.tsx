@@ -1,5 +1,5 @@
 import { openExternal } from "../../platform";
-import { ArrowDown, ArrowUp, ArrowUpDown, ExternalLink, Inbox, RefreshCw, Search, Zap } from "lucide-react";
+import { LockKeyhole, ArrowDown, ArrowUp, ArrowUpDown, ExternalLink, Inbox, RefreshCw, Search, Zap } from "lucide-react";
 import { motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getOffers, pollRouter, removeRouter, syncOfferbook } from "../../api/commands";
@@ -751,6 +751,15 @@ export function MarketPage() {
                           <div className="min-w-0 truncate leading-[1.45] text-muted">
                             {routerName(router.address)}
                           </div>
+                        )}
+                        {router.features.includes("bip324-v1") && (
+                          <span
+                            className="shrink-0 text-success"
+                            title="This router advertises BIP324 encryption. Actual transport is negotiated per connection."
+                            aria-label="Advertises BIP324 encryption"
+                          >
+                            <LockKeyhole size={14} />
+                          </span>
                         )}
                         {offer?.lightning && (
                           <button

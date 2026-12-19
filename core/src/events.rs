@@ -29,6 +29,8 @@ pub enum AppEvent {
     SwapFinished(String),
     SwapFailed(AppError),
     SwapRecovering(RecoveryHandoff),
+    LnSwapFinished(String),
+    LnSwapFailed(AppError),
     UpdateProgress(UpdateProgress),
 }
 
@@ -41,6 +43,8 @@ impl AppEvent {
             Self::SwapFinished(_) => "swap://finished",
             Self::SwapFailed(_) => "swap://failed",
             Self::SwapRecovering(_) => "swap://recovering",
+            Self::LnSwapFinished(_) => "ln-swap://finished",
+            Self::LnSwapFailed(_) => "ln-swap://failed",
             Self::UpdateProgress(_) => "update://progress",
         }
     }
@@ -54,6 +58,8 @@ impl AppEvent {
             Self::SwapFinished(swap_id) => serde_json::to_value(swap_id),
             Self::SwapFailed(error) => serde_json::to_value(error),
             Self::SwapRecovering(handoff) => serde_json::to_value(handoff),
+            Self::LnSwapFinished(swap_id) => serde_json::to_value(swap_id),
+            Self::LnSwapFailed(error) => serde_json::to_value(error),
             Self::UpdateProgress(progress) => serde_json::to_value(progress),
         };
         // These payloads are plain owned DTOs with no map keys to reject, so failure is not

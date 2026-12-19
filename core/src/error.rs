@@ -66,6 +66,7 @@ pub enum ErrorCode {
     /// The in-app update could not be downloaded, verified or put in place.
     UpdateFailed,
     // lightning
+    LightningPaymentNotSubmitted,
     LightningNotConfigured,
     LightningNodeError,
     LightningInvalidPeer,
@@ -136,6 +137,7 @@ impl ErrorCode {
             | Self::RouterNotRunning
             | Self::ReportNotFound
             | Self::UpdateFailed
+            | Self::LightningPaymentNotSubmitted
             | Self::LightningNotConfigured
             | Self::LightningInvalidPeer
             | Self::LightningInsufficientFunds => ErrorClass::NeedsInput,

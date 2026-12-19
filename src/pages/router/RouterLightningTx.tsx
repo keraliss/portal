@@ -1,11 +1,15 @@
+import { parsePositiveSats } from "../../lib/wallet-format";
 import { Zap } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   createRouterLightningInvoice,
   getRouterLightning,
+  getRouterLightningPayment,
   payRouterLightningInvoice,
 } from "../../api/commands";
-import type { RouterLightning, RouterLightningInvoice } from "../../api/types";
+import { LightningInvoiceField, useLightningInvoice } from "../../components/app/LightningInvoiceField";
+import { isAppError } from "../../api/types";
+import type { LightningPaymentStatus, RouterLightning, RouterLightningInvoice } from "../../api/types";
 import {
   AddressQr,
   Card,
@@ -18,7 +22,6 @@ import { Button, TextField } from "../../components/ui/inputs";
 import { useToastStore } from "../../store/toast";
 
 const LABEL = "font-mono text-[10.5px] uppercase tracking-[0.18em] text-subtle";
-const sats = (input: string) => Math.floor(Number(input.replace(/\D/g, ""))) || 0;
 
 export function RouterLightningTx({
   routerId,
@@ -27,12 +30,13 @@ export function RouterLightningTx({
   routerId: string;
   onOpenSettings: () => void;
 }) {
-  const pushToast = useToastStore((s) => s.push);
   const pushFailure = useToastStore((s) => s.pushFailure);
   const [ln, setLn] = useState<RouterLightning | null>(null);
+  const [stale, setStale] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  const [payInvoice, setPayInvoice] = useState("");
+  const invoice = useLightningInvoice();
+  const [payment, setPayment] = useState<{ hash: string; status: LightningPaymentStatus } | null>(null);
   const [payAmountInput, setPayAmountInput] = useState("");
   const [paying, setPaying] = useState(false);
 
@@ -44,30 +48,64 @@ export function RouterLightningTx({
   const refresh = useCallback(async () => {
     try {
       setLn(await getRouterLightning(routerId));
-    } catch {
-      setLn(null);
+      setStale(false);
+    } catch (e) {
+      setStale(true);
+      pushFailure(e, "Could not refresh the Lightning node.");
     } finally {
       setLoading(false);
     }
-  }, [routerId]);
+  }, [routerId, pushFailure]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
+  const pendingHash = payment?.status === "pending" || payment?.status === "unknown" ? payment.hash : null;
+  useEffect(() => {
+    if (!pendingHash) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function check(hash: string) {
+      const status = await getRouterLightningPayment(routerId, hash).catch(() => "unknown" as const);
+      if (!active) return;
+      setPayment({ hash, status });
+      if (status === "pending" || status === "unknown") {
+        timer = setTimeout(() => void check(hash), 5000);
+      } else {
+        void refresh();
+      }
+    }
+    void check(pendingHash);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [pendingHash, routerId, refresh]);
+
+  const openAmount = invoice.valid?.amountMsat === null;
+  const payAmount = openAmount ? parsePositiveSats(payAmountInput) : null;
+  const samePayment = invoice.valid?.paymentHash === payment?.hash && payment?.status !== "failed";
+  const canPay = invoice.valid && (!openAmount || payAmount !== null) && !pendingHash && !samePayment;
+
   async function submitPay() {
-    const trimmed = payInvoice.trim();
-    if (!trimmed || paying) return;
-    const amt = sats(payAmountInput);
+    if (!canPay || !invoice.valid || paying) return;
+    const hash = invoice.valid.paymentHash;
     setPaying(true);
     try {
-      await payRouterLightningInvoice(routerId, trimmed, amt > 0 ? amt : null);
-      pushToast("success", "Lightning payment started.");
-      setPayInvoice("");
+      await payRouterLightningInvoice(routerId, invoice.text.trim(), payAmount);
+      setPayment({ hash, status: "pending" });
+      invoice.change("");
       setPayAmountInput("");
-      void refresh();
     } catch (e) {
-      pushFailure(e, "Could not pay Lightning invoice.");
+      const rejected = isAppError(e) && [
+        "INVALID_INPUT", "LIGHTNING_PAYMENT_NOT_SUBMITTED", "LIGHTNING_INSUFFICIENT_FUNDS",
+        "LIGHTNING_NOT_CONFIGURED", "LIGHTNING_INVALID_PEER", "ROUTER_NOT_RUNNING",
+        "ROUTER_NOT_FOUND", "ROUTER_NOT_INITIALIZED",
+      ].includes(e.code);
+      setPayment(rejected ? null : { hash, status: "unknown" });
+      setStale(true);
+      pushFailure(e, rejected ? "Payment was not submitted." : "Check the node before retrying.");
     } finally {
       setPaying(false);
     }
@@ -75,16 +113,18 @@ export function RouterLightningTx({
 
   async function submitCreate() {
     if (creating) return;
-    const amt = sats(recvAmountInput);
+    const amt = parsePositiveSats(recvAmountInput);
+    if (recvAmountInput.trim() && amt === null) return;
     setCreating(true);
     try {
       const inv = await createRouterLightningInvoice(
         routerId,
-        amt > 0 ? amt : null,
+        amt,
         recvDesc.trim(),
       );
       setCreated(inv);
     } catch (e) {
+      setStale(true);
       pushFailure(e, "Could not create Lightning invoice.");
     } finally {
       setCreating(false);
@@ -103,8 +143,9 @@ export function RouterLightningTx({
     return (
       <Notice tone="warning">
         <div className="flex flex-wrap items-center justify-between gap-3">
+          {!ln && <Button onClick={() => void refresh()}>Retry</Button>}
           <span>
-            {ln?.configured
+            {!ln ? "Could not reach the Lightning node. Check the connection and retry." : ln.configured
               ? "This router could not reach its Lightning node. Check Settings → Lightning node and restart the router."
               : "Configure a Lightning node in Settings → Lightning node to send and receive Lightning invoices from this router."}
           </span>
@@ -132,38 +173,49 @@ export function RouterLightningTx({
             </div>
           </div>
           <span className="text-[11px] text-subtle">
-            Can send: <SatsAmount sats={ln.canSend} className="text-foreground" />
+            Can send: {stale ? "Unavailable" : <SatsAmount sats={ln.canSend} className="text-foreground" />}
           </span>
         </div>
 
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="router-tx-ln-invoice" className="text-[12.5px] font-medium text-muted">
-            BOLT11 invoice
-          </label>
-          <textarea
-            id="router-tx-ln-invoice"
-            rows={4}
-            value={payInvoice}
-            onChange={(e) => setPayInvoice(e.target.value)}
-            placeholder="Paste a Lightning invoice"
-            spellCheck={false}
-            className="w-full resize-none rounded-control border border-line bg-surface-raised px-3 py-2.5 font-mono text-[12px] leading-5 break-all text-foreground outline-none transition-colors placeholder:text-subtle focus:border-primary focus:shadow-ring"
+        <LightningInvoiceField invoice={invoice} disabled={paying || !!pendingHash} />
+        {openAmount && (
+          <TextField
+            label="Amount to pay (sats)"
+            inputMode="numeric"
+            value={payAmountInput}
+            disabled={paying}
+            onChange={(e) => setPayAmountInput(e.target.value)}
           />
-        </div>
-
-        <TextField
-          label="Amount (sats, only for zero-amount invoices)"
-          inputMode="numeric"
-          placeholder="Leave blank if invoice has an amount"
-          value={payAmountInput}
-          onChange={(e) => setPayAmountInput(e.target.value.replace(/[^\d,_\s]/g, ""))}
-        />
+        )}
+        {payment && (
+          <Notice tone={payment.status === "settled" ? "success" : payment.status === "pending" ? "primary" : "warning"}>
+            <span role="status">
+              {payment.status === "settled" ? "Payment settled."
+                : payment.status === "failed" ? "Payment failed."
+                : payment.status === "pending" ? "Payment pending. Waiting for the node to confirm."
+                : "Payment status unknown. Check the node before trying again."}
+            </span>
+            <div className="mt-1 flex items-center gap-2">
+              <span className="break-all font-mono text-[11px]">{payment.hash}</span>
+              <CopyButton text={payment.hash} title="Copy payment hash" />
+            </div>
+            {payment.status === "unknown" && (
+              <Button size="sm" variant="secondary" onClick={() => {
+                invoice.change("");
+                setPayAmountInput("");
+                setPayment(null);
+              }}>
+                Stop checking
+              </Button>
+            )}
+          </Notice>
+        )}
 
         <div className="mt-auto pt-2">
           <Button
             size="md"
             className="w-full"
-            disabled={!payInvoice.trim()}
+            disabled={!canPay}
             loading={paying}
             onClick={() => void submitPay()}
           >
@@ -186,7 +238,7 @@ export function RouterLightningTx({
             </div>
           </div>
           <span className="text-[11px] text-subtle">
-            Can receive: <SatsAmount sats={ln.canReceive} className="text-foreground" />
+            Can receive: {stale ? "Unavailable" : <SatsAmount sats={ln.canReceive} className="text-foreground" />}
           </span>
         </div>
 
@@ -197,8 +249,8 @@ export function RouterLightningTx({
               inputMode="numeric"
               placeholder="Any amount"
               value={recvAmountInput}
-              onChange={(e) => setRecvAmountInput(e.target.value.replace(/[^\d,_\s]/g, ""))}
-              hint="No minimum or maximum — leave blank for an open-amount invoice"
+              onChange={(e) => setRecvAmountInput(e.target.value)}
+              hint="Enter whole sats or leave blank for an open amount."
             />
             <TextField
               label="Description (optional)"
@@ -207,7 +259,13 @@ export function RouterLightningTx({
               onChange={(e) => setRecvDesc(e.target.value)}
             />
             <div className="mt-auto pt-2">
-              <Button size="md" className="w-full" loading={creating} onClick={() => void submitCreate()}>
+              <Button
+                size="md"
+                className="w-full"
+                loading={creating}
+                disabled={!!recvAmountInput.trim() && parsePositiveSats(recvAmountInput) === null}
+                onClick={() => void submitCreate()}
+              >
                 Create invoice
               </Button>
             </div>

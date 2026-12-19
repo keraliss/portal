@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod blocklist;
 pub mod chain_backend;
+pub mod lightning;
 pub mod logs;
 pub mod maker;
 pub mod maker_lightning;
@@ -10,6 +11,7 @@ pub mod maker_wallet;
 pub mod market;
 pub mod setup;
 pub mod shutdown;
+pub mod taker_lightning;
 pub mod taker_reports;
 pub mod taker_swap;
 pub mod taker_wallet;

@@ -18,6 +18,8 @@ import type {
   RouterInitConfig,
   RouterLightning,
   RouterLightningInvoice,
+  LightningInvoice,
+  LightningPaymentStatus,
   RouterSwapReportDetail,
   RouterSwapReportSummary,
   RouterPortCheck,
@@ -55,6 +57,10 @@ import type {
   WalletInfo,
   BlocklistEntry,
   BlocklistImport,
+  LightningSwapProgress,
+  LightningSwapReport,
+  LightningSwapRequest,
+  PendingLightningSwap,
 } from "./types";
 
 /** What a new router starts with, straight from the protocol crate's defaults. */
@@ -402,6 +408,18 @@ export function getRouterLightning(routerId: string): Promise<RouterLightning> {
   return invoke("get_maker_lightning", { routerId });
 }
 
+export function decodeLightningInvoice(invoice: string): Promise<LightningInvoice> {
+  return invoke("decode_lightning_invoice", { invoice });
+}
+
+export function getRouterLightningPayment(routerId: string, paymentHash: string): Promise<LightningPaymentStatus> {
+  return invoke("get_maker_lightning_payment", { routerId, paymentHash });
+}
+
+export function recoverRouterLightningSwaps(routerId: string): Promise<number> {
+  return invoke("recover_maker_lightning_swaps", { routerId });
+}
+
 export function getRouterNodeAddress(routerId: string): Promise<string> {
   return invoke("get_maker_node_address", { routerId });
 }
@@ -524,6 +542,34 @@ export function getRecoveryStatus(swapId?: string): Promise<RecoveryStatus> {
 /** Every swap the one recovery loop is still working through, newest first. */
 export function listRecoveries(): Promise<RecoverySummary[]> {
   return invoke("list_recoveries");
+}
+
+// ---------------------------------------------------------------------------
+// Routed Lightning swaps (wallet)
+// ---------------------------------------------------------------------------
+
+export function startLightningRoutedSwap(request: LightningSwapRequest): Promise<void> {
+  return invoke("start_lightning_routed_swap", { request });
+}
+
+export function getLightningSwapProgress(): Promise<LightningSwapProgress | null> {
+  return invoke("get_lightning_swap_progress");
+}
+
+export function clearLightningSwapProgress(): Promise<void> {
+  return invoke("clear_lightning_swap_progress");
+}
+
+export function listLightningSwapReports(): Promise<LightningSwapReport[]> {
+  return invoke("list_lightning_swap_reports");
+}
+
+export function listPendingLightningSwaps(): Promise<PendingLightningSwap[]> {
+  return invoke("list_pending_lightning_swaps");
+}
+
+export function recoverLightningSwaps(): Promise<string[]> {
+  return invoke("recover_lightning_swaps");
 }
 
 // ---------------------------------------------------------------------------

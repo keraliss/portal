@@ -208,6 +208,7 @@ export type ErrorCode =
   | "BACKEND_ROUTE_CHANGED"
   | "CONTRACTS_BROADCASTED"
   | "UPDATE_FAILED"
+  | "LIGHTNING_PAYMENT_NOT_SUBMITTED"
   | "LIGHTNING_NOT_CONFIGURED"
   | "LIGHTNING_NODE_ERROR"
   | "LIGHTNING_INVALID_PEER"
@@ -406,6 +407,7 @@ export interface RouterSettings {
   amountRelativeFeePct: number;
   timeRelativeFeePct: number;
   dataDir?: string;
+  requireBip324?: boolean | null;
   ldkServerUrl?: string | null;
   ldkApiKeyPath?: string | null;
   ldkTlsCertPath?: string | null;
@@ -432,7 +434,22 @@ export interface RouterLightningSwap {
   phase: string;
   amount: number;
   fee: number;
+  locktime: number;
+  fundingOutpoint: string | null;
+  fundingHeight: number | null;
+  authorizedHeight: number | null;
+  refundTxid: string | null;
 }
+
+export interface LightningInvoice {
+  paymentHash: string;
+  network: string;
+  amountMsat: number | null;
+  description: string | null;
+  expiresAt: number;
+}
+
+export type LightningPaymentStatus = "pending" | "settled" | "failed" | "unknown";
 
 export interface RouterLightningInvoice {
   invoice: string;
@@ -506,6 +523,7 @@ export interface RouterStatus {
   walletEncrypted?: boolean;
   /** Whether the running router already holds an unspent bond. Undefined while stopped or busy. */
   hasBond?: boolean;
+  lightningWarning?: string;
 }
 
 export interface FidelityBond {
@@ -838,4 +856,63 @@ export interface BlocklistImport {
   updated: number;
   /** Rows not imported, by their 1-based line in the uploaded file. */
   rejected: { line: number; address: string; reason: string }[];
+}
+
+// ---------------------------------------------------------------------------
+// Wallet routed Lightning swaps
+// ---------------------------------------------------------------------------
+
+export interface LightningSwapRequest {
+  /** On-chain amount the wallet receives back from the second router. */
+  amountSats: number;
+  firstRouter: string;
+  secondRouter: string;
+  minConfirmations: number;
+}
+
+export interface LightningSwapReport {
+  swapId: string;
+  firstRouter: string;
+  secondRouter: string;
+  sentSats: number;
+  receivedSats: number;
+  firstFeeSats: number;
+  secondFeeSats: number;
+  fundingOutpoint: string;
+  claimTxid: string;
+  minConfirmations: number;
+  durationSeconds: number;
+  completedAt: number;
+}
+
+export type LightningSwapPhase =
+  | "negotiating"
+  | "funding"
+  | "routing"
+  | "claiming"
+  | "finished"
+  | "failed";
+
+export interface LightningSwapProgress {
+  swapId: string | null;
+  phase: LightningSwapPhase;
+  amountSats: number;
+  firstRouter: string | null;
+  secondRouter: string | null;
+  minConfirmations: number;
+  fundingOutpoint: string | null;
+  claimTxid: string | null;
+  error: string | null;
+  report: LightningSwapReport | null;
+  startedAt: number;
+}
+
+export interface PendingLightningSwap {
+  swapId: string;
+  direction: string;
+  locktime: number;
+  fundingOutpoint: string | null;
+  valueSat: number | null;
+  holdsPreimage: boolean;
+  claimAuthorized: boolean;
 }

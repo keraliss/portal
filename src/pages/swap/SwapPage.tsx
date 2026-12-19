@@ -497,8 +497,8 @@ export function SwapPage() {
     () =>
       routers.filter((m) => {
         if (!m.offer) return false;
-        // No features yet means the router hasn't said; the crate checks again when it connects.
-        return m.features.length === 0 || m.features.includes(protocol);
+        if (protocol === "legacy") return !m.features.length || m.features.includes("legacy");
+        return m.features.includes("taproot") && m.features.includes("taproot-sized-hashlock");
       }),
     [routers, protocol],
   );
@@ -726,7 +726,11 @@ export function SwapPage() {
       list.push("Enter the address this swap should pay.");
     if (effectiveRouterCount < 1) list.push("Choose at least one router.");
     if (compatibleRouters.length === 0) {
-      list.push(`No compatible ${protocol} routers found in the offerbook.`);
+      list.push(protocol === "taproot"
+        ? "No routers advertise the required Taproot hashlock checks. Refresh the offerbook or select Legacy."
+        : "No compatible legacy routers found in the offerbook.");
+    } else if (manualRouters && selectedRouters.some((address) => !compatibleRouters.some((m) => m.address === address))) {
+      list.push("A pinned router is no longer compatible. Choose your routers again.");
     } else if (!manualRouters && effectiveRouterCount > compatibleRouters.length) {
       list.push(
         `Only ${compatibleRouters.length} compatible router${compatibleRouters.length === 1 ? "" : "s"} available for ${effectiveRouterCount} hops.`,
@@ -1370,7 +1374,10 @@ export function SwapPage() {
             <SegmentedToggle
               groupId="swap-protocol"
               value={protocol}
-              onChange={setProtocol}
+              onChange={(next) => {
+                setProtocol(next);
+                setSelectedRouters([]);
+              }}
               options={[
                 { value: "taproot", label: "Taproot" },
                 { value: "legacy", label: "Legacy" },

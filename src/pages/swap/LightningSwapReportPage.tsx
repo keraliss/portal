@@ -1,6 +1,8 @@
-import { Braces } from "lucide-react";
-import { useState } from "react";
+import { Braces, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { listLightningSwapReports } from "../../api/commands";
+import type { LightningSwapReport } from "../../api/types";
 import { CopyButton, Modal, SatsAmount } from "../../components/ui/display";
 import { Button } from "../../components/ui/inputs";
 import {
@@ -13,21 +15,52 @@ import {
   TxArtifact,
   satsToBtc,
 } from "../../components/ui/report";
-import { PreviewNotice, usePreviewLightningReports } from "../../lib/lightning-preview";
+import { routerName } from "../../lib/market-format";
 import { formatDuration } from "../../lib/wallet-format";
 
 export function LightningSwapReportPage() {
   const { swapId } = useParams<{ swapId: string }>();
   const navigate = useNavigate();
-  const report = usePreviewLightningReports((s) =>
-    s.reports.find((r) => r.swapId === swapId),
-  );
+  const [report, setReport] = useState<LightningSwapReport | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [jsonOpen, setJsonOpen] = useState(false);
 
-  if (!report) {
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setFailed(false);
+    void listLightningSwapReports()
+      .then((all) => {
+        if (!active) return;
+        setReport(all.find((r) => r.swapId === swapId) ?? null);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [swapId]);
+
+  if (loading) {
+    return (
+      <div className="grid h-full place-items-center gap-2.5 text-center text-[13px] text-subtle">
+        <RefreshCw size={28} strokeWidth={1.6} className="animate-spin text-primary" />
+        <span>Loading Lightning swap report…</span>
+      </div>
+    );
+  }
+
+  if (failed || !report) {
     return (
       <div className="grid h-full place-items-center gap-3 text-center">
-        <p className="text-[13px] text-subtle">No Lightning swap report found for this swap.</p>
+        <p className="text-[13px] text-subtle">
+          {failed ? "Could not read Lightning reports." : "No Lightning swap report found for this swap."}
+        </p>
         <Button variant="secondary" onClick={() => navigate("/swap/reports?mode=lightning")}>
           Back to Swap Reports
         </Button>
@@ -35,13 +68,17 @@ export function LightningSwapReportPage() {
     );
   }
 
-  const totalRouterFees = report.routerFees.reduce((sum, r) => sum + r.feeSats, 0);
-  const totalFee = totalRouterFees + report.onchainFeeSats;
+  const totalFee = report.firstFeeSats + report.secondFeeSats;
   const feePct = report.sentSats > 0 ? (totalFee / report.sentSats) * 100 : 0;
   const [fundingTxid, fundingVoutRaw] = report.fundingOutpoint.split(":");
   const fundingVout = Number.parseInt(fundingVoutRaw ?? "0", 10) || 0;
   const startTimestamp = Math.max(0, report.completedAt - report.durationSeconds);
   const rawJson = JSON.stringify(report, null, 2);
+
+  const partners = [
+    { address: report.firstRouter, role: "Hop 1 · On-chain → LN", feeSats: report.firstFeeSats },
+    { address: report.secondRouter, role: "Hop 2 · LN → On-chain", feeSats: report.secondFeeSats },
+  ];
 
   return (
     <div className="flex h-full flex-col overflow-y-auto px-8 pb-8 pt-2">
@@ -58,24 +95,20 @@ export function LightningSwapReportPage() {
         }
       />
 
-      <div className="mb-4">
-        <PreviewNotice />
-      </div>
-
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.3fr)_1fr]">
         <div className="flex flex-col gap-4">
           <ReportHero
-            label="Amount Swapped"
+            label="Amount Committed"
             amountSats={report.sentSats}
             secondary={
               <>
-                <SatsAmount sats={report.receivedSats} className="text-success" /> received
+                <SatsAmount sats={report.receivedSats} className="text-success" /> before claim mining fee
               </>
             }
             tags={[
-              "Lightning swap",
-              `${report.routers.length} ${report.routers.length === 1 ? "router" : "routers"}`,
-              `${report.minConfirmations} conf HTLC`,
+              "Routed Lightning swap",
+              "2 routers",
+              `${report.minConfirmations} conf requested`,
             ]}
             durationSeconds={report.durationSeconds}
             startTimestamp={startTimestamp}
@@ -85,7 +118,7 @@ export function LightningSwapReportPage() {
           <SectionCard title="On-chain Transactions">
             <TxArtifact
               label="Funding HTLC"
-              caption="The on-chain HTLC output you funded to start this swap."
+              caption="The on-chain HTLC output you funded for Hop 1."
               txid={fundingTxid}
               vout={fundingVout}
               amountSats={report.sentSats}
@@ -94,9 +127,8 @@ export function LightningSwapReportPage() {
             />
             <TxArtifact
               label="Claim Transaction"
-              caption="The fresh on-chain coins claimed back into your wallet."
+              caption="Hop 2 amount before the claim transaction’s mining fee."
               txid={report.claimTxid}
-              vout={0}
               amountSats={report.receivedSats}
               accent={HOP_ACCENTS[0]}
               arrow="↙"
@@ -106,20 +138,20 @@ export function LightningSwapReportPage() {
 
         <div className="flex flex-col gap-4">
           <SectionCard title="Fee Details">
-            <Row label="Received">
+            <Row label="Before claim mining fee">
               <SatsAmount sats={report.receivedSats} />
             </Row>
-            <Row label="Router fees">
-              <SatsAmount sats={totalRouterFees} />
+            <Row label="Hop 1 router fee">
+              <SatsAmount sats={report.firstFeeSats} />
             </Row>
-            <Row label="On-chain fees">
-              <SatsAmount sats={report.onchainFeeSats} />
+            <Row label="Hop 2 router fee">
+              <SatsAmount sats={report.secondFeeSats} />
             </Row>
-            <Row label="HTLC confirmations">{report.minConfirmations}</Row>
+            <Row label="Requested confirmations">{report.minConfirmations}</Row>
             <Row label="Duration">{formatDuration(report.durationSeconds)}</Row>
             <div className="mt-1 flex items-baseline justify-between gap-3 border-t border-dashed border-line pt-3.5">
               <span className="font-mono text-[10.5px] uppercase tracking-[0.18em] text-subtle">
-                Total fee
+                Total router fees
               </span>
               <div className="text-right">
                 <SatsAmount
@@ -141,34 +173,27 @@ export function LightningSwapReportPage() {
             </div>
           </SectionCard>
 
-          <SectionCard title={`Swap Partners (${report.routers.length})`}>
-            {report.routerFees.map((entry, i) => {
-              const role =
-                report.routerFees.length === 1
-                  ? "On-chain ↔ LN"
-                  : i === 0
-                    ? "Hop 1 · On-chain → LN"
-                    : i === report.routerFees.length - 1
-                      ? `Hop ${i + 1} · LN → On-chain`
-                      : `Hop ${i + 1} · LN relay`;
-              return (
-                <div
-                  key={`${entry.name}-${i}`}
-                  className="flex items-center justify-between gap-3 rounded-card border border-line bg-surface-raised px-3.5 py-3"
-                >
-                  <span className="flex min-w-0 flex-col gap-0.5">
-                    <span className="truncate font-mono text-[12px] text-foreground">
-                      {entry.name}
-                    </span>
-                    <span className="font-mono text-[10.5px] text-subtle">{role}</span>
+          <SectionCard title="Swap Partners (2)">
+            {partners.map((entry) => (
+              <div
+                key={entry.role}
+                className="flex items-center justify-between gap-3 rounded-card border border-line bg-surface-raised px-3.5 py-3"
+              >
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span
+                    className="truncate font-mono text-[12px] text-foreground"
+                    title={entry.address}
+                  >
+                    {routerName(entry.address)}
                   </span>
-                  <SatsAmount
-                    sats={entry.feeSats}
-                    className="flex-none text-[12px] font-semibold text-warning"
-                  />
-                </div>
-              );
-            })}
+                  <span className="font-mono text-[10.5px] text-subtle">{entry.role}</span>
+                </span>
+                <SatsAmount
+                  sats={entry.feeSats}
+                  className="flex-none text-[12px] font-semibold text-warning"
+                />
+              </div>
+            ))}
           </SectionCard>
         </div>
       </div>

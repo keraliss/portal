@@ -243,10 +243,15 @@ async fn open_taker(
     // Registered before `Taker::init`, not after: the threads it starts log straight away, and
     // only a registered wallet can claim their unattributed lines.
     crate::logging::register_wallet(config.wallet_name.clone(), key.to_path_buf());
-    let taker = tokio::task::spawn_blocking(move || {
+    let (taker, pending, outcomes) = tokio::task::spawn_blocking(move || {
         let _log = crate::logging::wallet_scope(wallet_key.clone());
         let _watch = crate::logging::watch_init_phases(sink, wallet_key);
-        Taker::init(init_cfg)
+        let (watch, outcomes) = super::taker_lightning::watch_recovery();
+        Taker::init(init_cfg).map(|taker| {
+            drop(watch);
+            let pending = taker.list_lightning_swaps().map_or(true, |r| !r.is_empty());
+            (taker, pending, outcomes.take())
+        })
     })
     .await
     .map_err(from_wallet_join_error)
@@ -272,6 +277,8 @@ async fn open_taker(
         chain_backend: chain_config,
         socks_port: tor.socks_port,
         active_swap: Mutex::new(None),
+        ln_recovery: AtomicBool::new(false),
+        active_ln_swap: Mutex::new(None),
         preparation: Default::default(),
         sync_cancel: Arc::new(AtomicBool::new(false)),
         sync_in_flight: Arc::new(AtomicBool::new(false)),
@@ -280,6 +287,18 @@ async fn open_taker(
         sessions: Mutex::new(HashSet::from([session.to_string()])),
         dir_lock: Mutex::new(Some(dir_lock)),
     });
+    if !outcomes.is_empty() {
+        let app = state.clone();
+        let wallet = instance.clone();
+        tokio::task::spawn_blocking(move || {
+            super::taker_lightning::reconcile(&app, &wallet, &outcomes)
+        })
+        .await
+        .map_err(AppError::internal)?;
+    }
+    if pending {
+        super::taker_lightning::schedule_recovery(state, &instance);
+    }
     chain_backend::record_network_once(
         session,
         key.to_path_buf(),
@@ -547,7 +566,9 @@ pub(crate) fn release_if_unused(state: &Arc<AppState>, key: &Path) {
     };
     let idle = match takers.get(key) {
         Some(TakerSlot::Open(taker)) => {
-            !taker.swap_running() && taker.sessions.lock().is_ok_and(|s| s.is_empty())
+            !taker.swap_running()
+                && !taker.ln_recovery.load(Ordering::Acquire)
+                && taker.sessions.lock().is_ok_and(|s| s.is_empty())
         }
         _ => false,
     };
@@ -626,6 +647,7 @@ pub fn shutdown_all(state: &Arc<AppState>) {
         bindings.clear();
     }
     for taker in state.open_takers() {
+        taker.ln_recovery.store(false, Ordering::Release);
         if let Ok(mut sessions) = taker.sessions.lock() {
             sessions.clear();
         }

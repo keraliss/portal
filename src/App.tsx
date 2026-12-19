@@ -31,6 +31,9 @@ import {
   revealRouterRecoveryPhrase,
   routerRecoveryPhraseSaved,
 } from "./api/commands";
+import { subscribe } from "./api/transport";
+import type { AppError } from "./api/types";
+import { useToastStore } from "./store/toast";
 import { refreshWalletCache } from "./lib/wallet-sync";
 import { watchUnresolved } from "./store/unresolved";
 import { useSessionStore } from "./store/session";
@@ -70,8 +73,23 @@ function RequireWallet() {
       () => void refreshWalletCache(),
       REFRESH_INTERVAL_MS,
     );
-    return () => clearInterval(id);
-  }, [initialized]);
+    const listeners = [
+      subscribe<string>("ln-swap://finished", () => {
+        void refreshWalletCache();
+        useToastStore.getState().push("success", "Routed Lightning swap complete.");
+      }),
+      subscribe<AppError>("ln-swap://failed", (err) => {
+        void refreshWalletCache();
+        const toast = useToastStore.getState();
+        if (err.code === "CONTRACTS_BROADCASTED") toast.push("warning", err.message);
+        else toast.pushFailure(err, "Routed Lightning swap failed.");
+      }),
+    ];
+    return () => {
+      clearInterval(id);
+      for (const listener of listeners) void listener.then((stop) => stop());
+    };
+  }, [initialized, dataDir, walletName]);
 
   // The wallet picker, not the role picker: reaching a wallet route already answers which
   // role was wanted, and the picker offers its own way back to the role choice. The role

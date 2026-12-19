@@ -1,11 +1,10 @@
 import { RefreshCw, Zap } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { getRecoveryStatus, listSwapReports } from "../../api/commands";
-import type { SwapReportSummary, SwapStatus } from "../../api/types";
+import { getRecoveryStatus, listLightningSwapReports, listSwapReports } from "../../api/commands";
+import type { LightningSwapReport, SwapReportSummary, SwapStatus } from "../../api/types";
 import { BackButton, Card, Identifier, SatsAmount, StatStrip, StatusChip } from "../../components/ui/display";
 import { SegmentedToggle, SortToggle } from "../../components/ui/inputs";
-import { PreviewNotice, usePreviewLightningReports } from "../../lib/lightning-preview";
 import {
   formatBlockWait,
   formatDuration,
@@ -45,7 +44,8 @@ export function SwapReportsPage() {
 
   const pushFailure = useToastStore((s) => s.pushFailure);
   const [reports, setReports] = useState<SwapReportSummary[] | null>(null);
-  const lnReports = usePreviewLightningReports((s) => s.reports);
+  const [lnError, setLnError] = useState(false);
+  const [lnReports, setLnReports] = useState<LightningSwapReport[] | null>(null);
   const [blocksLeft, setBlocksLeft] = useState<number | undefined>(undefined);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [sortField, setSortField] = useState<SortField>("time");
@@ -63,6 +63,9 @@ export function SwapReportsPage() {
         setReports([]);
         pushFailure(e, "Failed to load swap reports.");
       });
+    void listLightningSwapReports()
+      .then(setLnReports)
+      .catch(() => setLnError(true));
     // The wait is a property of the contract pool rather than of any one swap, so it comes from
     // the recovery read rather than from the rows. Best-effort: a row without it simply shows no
     // countdown, which is how it read before.
@@ -98,7 +101,7 @@ export function SwapReportsPage() {
   }, [reports]);
 
   const lnSorted = useMemo(() => {
-    const sorted = [...lnReports];
+    const sorted = [...(lnReports ?? [])];
     const dir = sortDir[sortField] === "asc" ? 1 : -1;
     if (sortField === "time") sorted.sort((a, b) => (a.completedAt - b.completedAt) * dir);
     else sorted.sort((a, b) => (a.sentSats - b.sentSats) * dir);
@@ -106,12 +109,10 @@ export function SwapReportsPage() {
   }, [lnReports, sortField, sortDir]);
 
   const lnStats = useMemo(() => {
-    const totalVolume = lnReports.reduce((sum, r) => sum + r.sentSats, 0);
-    const totalFees = lnReports.reduce(
-      (sum, r) => sum + r.onchainFeeSats + r.routerFees.reduce((s, f) => s + f.feeSats, 0),
-      0,
-    );
-    return { total: lnReports.length, totalVolume, totalFees };
+    const all = lnReports ?? [];
+    const totalVolume = all.reduce((sum, r) => sum + r.sentSats, 0);
+    const totalFees = all.reduce((sum, r) => sum + r.firstFeeSats + r.secondFeeSats, 0);
+    return { total: all.length, totalVolume, totalFees };
   }, [lnReports]);
 
   return (
@@ -136,18 +137,21 @@ export function SwapReportsPage() {
       </div>
 
       {mode === "lightning" ? (
-        <>
-          <div className="mb-4">
-            <PreviewNotice />
+        lnError ? (
+          <p className="py-8 text-center text-[13px] text-warning">Could not read Lightning reports.</p>
+        ) : lnReports === null ? (
+          <div className="grid flex-1 place-items-center gap-2.5 text-center text-[13px] text-subtle">
+            <RefreshCw size={28} strokeWidth={1.6} className="animate-spin text-primary" />
+            <span>Loading Lightning swap reports…</span>
           </div>
-
+        ) : (
+        <>
           <StatStrip
             className="shrink-0"
             items={[
-              { label: "Total reports", value: String(lnStats.total) },
-              { label: "Didn't complete", value: "0", tone: "foreground" },
+              { label: "Completed swaps", value: String(lnStats.total) },
               { label: "Total volume", value: <SatsAmount sats={lnStats.totalVolume} />, tone: "primary" },
-              { label: "Total fees", value: <SatsAmount sats={lnStats.totalFees} /> },
+              { label: "Router fees", value: <SatsAmount sats={lnStats.totalFees} /> },
             ]}
           />
 
@@ -181,7 +185,7 @@ export function SwapReportsPage() {
                 </p>
               )}
               {lnSorted.map((r) => {
-                const fee = r.onchainFeeSats + r.routerFees.reduce((s, f) => s + f.feeSats, 0);
+                const fee = r.firstFeeSats + r.secondFeeSats;
                 return (
                   <Link
                     key={r.swapId}
@@ -202,7 +206,9 @@ export function SwapReportsPage() {
                       {formatDuration(r.durationSeconds)}
                     </span>
                     <SatsAmount sats={r.sentSats} className="text-[12.5px] font-semibold text-foreground" />
-                    <span className="font-mono text-[12px] text-foreground">{r.routers.length}</span>
+                    <span className="font-mono text-[12px] text-foreground">
+                      {new Set([r.firstRouter, r.secondRouter].filter(Boolean)).size}
+                    </span>
                     <SatsAmount sats={fee} className="text-[12px] text-warning" />
                   </Link>
                 );
@@ -210,6 +216,7 @@ export function SwapReportsPage() {
             </div>
           </Card>
         </>
+        )
       ) : reports === null ? (
         <div className="grid flex-1 place-items-center gap-2.5 text-center text-[13px] text-subtle">
           <RefreshCw size={28} strokeWidth={1.6} className="animate-spin text-primary" />

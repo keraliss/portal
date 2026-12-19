@@ -6,6 +6,7 @@ import {
   getRouterLightning,
   getRouterNodeAddress,
   openRouterChannel,
+  recoverRouterLightningSwaps,
   sweepRouterNode,
 } from "../../api/commands";
 import type { RouterChannel, RouterLightning } from "../../api/types";
@@ -24,8 +25,8 @@ import {
 } from "../../components/ui/display";
 import { Button, FeeRateField, SegmentedToggle, TextField } from "../../components/ui/inputs";
 import { chosenFeeRate, type FeeChoice, useFeeEstimate } from "../../lib/fee-rate";
-import { KNOWN_PEERS } from "../../lib/lightning-preview";
-import { formatNumber } from "../../lib/wallet-format";
+import { KNOWN_PEERS } from "../../lib/lightning-peers";
+import { formatNumber, parsePositiveSats } from "../../lib/wallet-format";
 import { useToastStore } from "../../store/toast";
 
 const LABEL = "font-mono text-[10.5px] uppercase tracking-[0.18em] text-subtle";
@@ -35,7 +36,6 @@ const REFRESH_MS = 15_000;
 type ChannelFilter = "all" | "ready" | "pending";
 
 const short = (value: string) => (value.length > 18 ? `${value.slice(0, 8)}…${value.slice(-8)}` : value);
-const sats = (input: string) => Math.floor(Number(input.replace(/\D/g, ""))) || 0;
 
 function ChannelState({ channel }: { channel: RouterChannel }) {
   if (channel.state === "ready" && !channel.usable) return <StatusChip tone="warning">Offline</StatusChip>;
@@ -221,11 +221,12 @@ function OpenChannelModal({
   const [pushInput, setPushInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const amount = sats(amountInput);
-  const push = sats(pushInput);
+  const amount = parsePositiveSats(amountInput) ?? 0;
+  const push = parsePositiveSats(pushInput) ?? 0;
   const trimmed = peer.trim();
   const peerError = trimmed && !PEER_URI.test(trimmed) ? "Enter pubkey@host:port." : undefined;
   const pushError =
+    pushInput.trim() && pushInput.trim() !== "0" && !push ? "Enter a whole number of sats." :
     push > 0 && amount > 0 && push >= amount ? "Push amount must be less than the channel amount." : undefined;
   const shortage = amount > nodeWallet ? amount - nodeWallet : 0;
   const valid = PEER_URI.test(trimmed) && amount > 0 && shortage === 0 && !pushError;
@@ -252,7 +253,7 @@ function OpenChannelModal({
   }
 
   return (
-    <Modal title="Open channel" onClose={onClose}>
+    <Modal title="Open channel" onClose={submitting ? () => {} : onClose}>
       <div className="flex flex-col gap-4">
         <PeerPicker value={peer} onPick={setPeer} />
         <TextField
@@ -268,7 +269,7 @@ function OpenChannelModal({
           inputMode="numeric"
           placeholder="0"
           value={amountInput}
-          onChange={(e) => setAmountInput(e.target.value.replace(/[^\d,_\s]/g, ""))}
+          onChange={(e) => setAmountInput(e.target.value)}
           hint={`Node wallet: ${formatNumber(nodeWallet)} sats available`}
         />
         {shortage > 0 && (
@@ -306,7 +307,7 @@ function OpenChannelModal({
             inputMode="numeric"
             placeholder="0"
             value={pushInput}
-            onChange={(e) => setPushInput(e.target.value.replace(/[^\d,_\s]/g, ""))}
+            onChange={(e) => setPushInput(e.target.value)}
             error={pushError}
             hint="Gives sats to the peer on open for immediate inbound capacity. Cannot be undone."
           />
@@ -432,7 +433,7 @@ function CloseChannelModal({
   }
 
   return (
-    <Modal title="Close channel" onClose={onClose}>
+    <Modal title="Close channel" onClose={submitting ? () => {} : onClose}>
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5 rounded-control border border-line bg-surface-raised px-3.5 py-3 text-[12px]">
           <div className="flex justify-between gap-3">
@@ -510,7 +511,7 @@ function NodeFundsModal({
   const [sweepAll, setSweepAll] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const amount = sats(amountInput);
+  const amount = parsePositiveSats(amountInput) ?? 0;
   const feeRate = chosenFeeRate(fees, feeKey, customFeeRate);
   const valid =
     direction === "fund"
@@ -545,7 +546,7 @@ function NodeFundsModal({
   return (
     <Modal
       title={direction === "fund" ? "Fund from router wallet" : "Move to router wallet"}
-      onClose={onClose}
+      onClose={submitting ? () => {} : onClose}
     >
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
@@ -555,7 +556,7 @@ function NodeFundsModal({
             placeholder={sweepAll ? "All spendable" : "0"}
             value={sweepAll ? "" : amountInput}
             disabled={sweepAll}
-            onChange={(e) => setAmountInput(e.target.value.replace(/[^\d,_\s]/g, ""))}
+            onChange={(e) => setAmountInput(e.target.value)}
             hint={
               direction === "fund"
                 ? "Sends on-chain from this router's wallet to its Lightning node wallet."
@@ -604,6 +605,9 @@ export function RouterLightningPanel({
   onOpenSettings: () => void;
 }) {
   const [data, setData] = useState<RouterLightning | null>(null);
+  const [recovering, setRecovering] = useState(false);
+  const pushToast = useToastStore((s) => s.push);
+  const pushFailure = useToastStore((s) => s.pushFailure);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<ChannelFilter>("all");
@@ -648,6 +652,22 @@ export function RouterLightningPanel({
     const id = setInterval(() => void load(), REFRESH_MS);
     return () => clearInterval(id);
   }, [load, running]);
+
+  async function recover() {
+    if (recovering) return;
+    setRecovering(true);
+    try {
+      const examined = await recoverRouterLightningSwaps(routerId);
+      pushToast("success", examined === 0
+        ? "No idle Lightning swaps to check."
+        : `Recovery checked ${examined} Lightning ${examined === 1 ? "swap" : "swaps"}. Check the remaining records below.`);
+    } catch (e) {
+      pushFailure(e, "Could not run Lightning recovery.");
+    } finally {
+      void load();
+      setRecovering(false);
+    }
+  }
 
   const channels = data?.channels ?? [];
   const channelCounts = useMemo(
@@ -905,16 +925,22 @@ export function RouterLightningPanel({
         </Card>
 
         <Card className="flex flex-col justify-between border-line-strong p-5 transition-colors duration-200 hover:border-primary/30">
-          <div className="absolute inset-x-5 top-0 h-px bg-warning opacity-55" />
+          <div className="absolute inset-x-5 top-0 h-px bg-primary opacity-55" />
           <div className="flex items-center justify-between gap-2">
             <span className={LABEL}>Lightning → On-chain</span>
-            <StatusChip tone="subtle">Paused</StatusChip>
+            <StatusChip tone={data.canReceive > 0 ? "primary" : "subtle"}>
+              {data.canReceive > 0 ? "Active" : "Idle"}
+            </StatusChip>
           </div>
-          <strong className="mt-3 flex items-center gap-1.5 text-[22px] font-bold leading-none text-muted">
+          <strong
+            className={`mt-3 flex items-center gap-1.5 text-[22px] font-bold leading-none ${
+              data.canReceive > 0 ? "text-primary" : "text-muted"
+            }`}
+          >
             <ArrowDownLeft size={16} className="flex-none" />
             <BalanceAmount sats={data.canReceive} />
           </strong>
-          <p className="mt-2.5 text-[11.5px] text-muted">Swap-out paused by protocol</p>
+          <p className="mt-2.5 text-[11.5px] text-muted">Inbound capacity for swap-out</p>
         </Card>
       </div>
 
@@ -963,41 +989,40 @@ export function RouterLightningPanel({
 
       {data.swaps.length > 0 && (
         <Card className="border-line-strong">
-          <header className="flex items-baseline gap-3 border-b border-line px-5 py-3.5">
+          <header className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-3.5">
             <h3 className="font-header text-[14px] font-bold text-foreground">In-flight Lightning swaps</h3>
             <span className={LABEL}>{data.swaps.length}</span>
+            <Button className="ml-auto" size="sm" variant="secondary" loading={recovering} onClick={() => void recover()}>
+              Recover now
+            </Button>
           </header>
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left">
-              <thead>
-                <tr className="border-b border-line font-mono text-[10px] uppercase tracking-[0.16em] text-subtle">
-                  <th className="px-5 py-3 font-medium">Direction</th>
-                  <th className="px-4 py-3 font-medium">Swap ID</th>
-                  <th className="px-4 py-3 font-medium">Phase</th>
-                  <th className="px-4 py-3 text-right font-medium">Amount</th>
-                  <th className="px-5 py-3 text-right font-medium">Fee</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {data.swaps.map((sw) => (
-                  <tr key={sw.id} className="transition-colors hover:bg-[var(--color-hover)]">
-                    <td className="px-5 py-3">
-                      <StatusChip tone={sw.direction === "in" ? "primary" : "subtle"}>
-                        {sw.direction === "in" ? "On-chain → LN" : "LN → On-chain"}
-                      </StatusChip>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-[12px] text-muted">{short(sw.id)}</td>
-                    <td className="px-4 py-3 text-[12px] text-subtle">{sw.phase}</td>
-                    <td className="px-4 py-3 text-right">
-                      <SatsAmount sats={sw.amount} className="text-[12.5px] font-semibold text-foreground" />
-                    </td>
-                    <td className="px-5 py-3 text-right">
-                      <SatsAmount sats={sw.fee} className="font-mono text-[11.5px] text-warning" />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="divide-y divide-line">
+            {data.swaps.map((sw) => (
+              <div key={sw.id} className="flex min-w-0 flex-col gap-2 px-5 py-4 text-[12px] text-muted">
+                <div className="flex flex-wrap items-center gap-3">
+                  <StatusChip tone={sw.direction === "in" ? "primary" : "subtle"}>
+                    {sw.direction === "in" ? "On-chain → LN" : "LN → On-chain"}
+                  </StatusChip>
+                  <span>{sw.phase}</span>
+                  <SatsAmount sats={sw.amount} className="font-semibold text-foreground" />
+                  <span>Fee <SatsAmount sats={sw.fee} /></span>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
+                  <span>Refund delay {sw.locktime} blocks</span>
+                  {sw.fundingHeight !== null && <span>Funding height {sw.fundingHeight}</span>}
+                  {sw.authorizedHeight !== null && <span>Claim authorized at block {sw.authorizedHeight}</span>}
+                </div>
+                {[["Swap ID", sw.id], ["Funding output", sw.fundingOutpoint], ["Refund transaction", sw.refundTxid]].map(
+                  ([label, value]) => value && (
+                    <div key={label} className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="text-subtle">{label}</span>
+                      <Identifier value={short(value)} />
+                      <CopyButton text={value} title={`Copy ${label}`} />
+                    </div>
+                  ),
+                )}
+              </div>
+            ))}
           </div>
         </Card>
       )}

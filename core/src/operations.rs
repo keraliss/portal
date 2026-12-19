@@ -81,7 +81,11 @@ pub struct OperationRecord {
 pub fn moves_funds(kind: &str) -> bool {
     matches!(
         kind,
-        "send_to_address" | "send_maker_to_address" | "start_swap"
+        "send_to_address"
+            | "send_maker_to_address"
+            | "fund_maker_node"
+            | "start_swap"
+            | "start_lightning_routed_swap"
     )
 }
 
@@ -553,6 +557,21 @@ mod tests {
             .admit(&key(), "init_taker", Some("w".to_string()), 1, &request())
             .unwrap();
         assert!(admit_spend(&non_spend, Some("w")).is_ok());
+    }
+
+    #[test]
+    fn router_wallet_spends_conflict_in_both_directions() {
+        for (first, next) in [
+            ("fund_maker_node", "send_maker_to_address"),
+            ("send_maker_to_address", "fund_maker_node"),
+        ] {
+            let j = Journal::default();
+            let id = key();
+            j.admit(&id, first, None, 1, &request()).unwrap();
+            j.mark_indeterminate(&id, AppError::new(ErrorCode::Io, "lost"))
+                .unwrap();
+            assert!(j.admit(&key(), next, None, 1, &request()).is_err());
+        }
     }
 
     #[test]

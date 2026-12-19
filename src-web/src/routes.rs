@@ -433,10 +433,15 @@ async fn durable(
 
     // Admission holds a spend back only for its own wallet: a payment stuck on one wallet
     // cannot double-spend another wallet's coins.
-    let wallet_id = state
-        .runtime
-        .wallet_of(&caller.session)
-        .map(|dir| dir.display().to_string());
+    // Router wallets are shared across sessions, independent of the selected wallet.
+    let wallet_id = if matches!(name, "send_maker_to_address" | "fund_maker_node") {
+        None
+    } else {
+        state
+            .runtime
+            .wallet_of(&caller.session)
+            .map(|dir| dir.display().to_string())
+    };
     match state.journal.admit(&key, name, wallet_id, 0, &args)? {
         portal_core::operations::Admission::Replayed(record) => {
             // Not an error: this is the answer the client came back for.
@@ -465,16 +470,7 @@ async fn durable(
                     // taken effect before the error stays indeterminate and blocks conflicting
                     // spends until it is settled.
                     Err(error) => {
-                        let settled = matches!(
-                            error.code,
-                            ErrorCode::InvalidInput
-                                | ErrorCode::InsufficientFunds
-                                | ErrorCode::WalletWrongPassword
-                                | ErrorCode::WalletNetworkMismatch
-                                | ErrorCode::WalletOpenElsewhere
-                                | ErrorCode::NotInitialized
-                                | ErrorCode::RecoveryPhraseNotSaved
-                        );
+                        let settled = definite_failure(operation.name, error.code);
                         let _ = if settled {
                             journal.mark_failed(&id, error)
                         } else {
@@ -489,6 +485,34 @@ async fn durable(
             )
                 .into_response())
         }
+    }
+}
+
+fn definite_failure(name: &str, code: ErrorCode) -> bool {
+    use ErrorCode::*;
+    match code {
+        InvalidInput
+        | InsufficientFunds
+        | WalletWrongPassword
+        | WalletNetworkMismatch
+        | WalletOpenElsewhere
+        | NotInitialized
+        | RecoveryPhraseNotSaved
+        | LightningPaymentNotSubmitted
+        | LightningNotConfigured
+        | LightningInvalidPeer
+        | LightningInsufficientFunds => true,
+        SwapInProgress | RpcUnreachable | SensitiveOperationInProgress => {
+            name == "start_lightning_routed_swap"
+        }
+        RouterBusy => name == "stop_maker",
+        RouterNotInitialized | RouterNotFound | RouterNotRunning => {
+            name == "pay_maker_lightning_invoice"
+                || name == "stop_maker"
+                || name == "fund_maker_node"
+        }
+        LightningNodeError => name == "fund_maker_node",
+        _ => false,
     }
 }
 
@@ -575,7 +599,41 @@ async fn operation(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_loopback_origin, throttle_key};
+    use super::{definite_failure, is_loopback_origin, throttle_key, ErrorCode};
+
+    #[test]
+    fn stop_refused_for_inflight_swaps_is_definite() {
+        assert!(definite_failure("stop_maker", ErrorCode::RouterBusy));
+        assert!(!definite_failure("stop_maker", ErrorCode::Internal));
+    }
+
+    #[test]
+    fn payment_preflight_rejections_are_definite_but_submission_errors_are_not() {
+        let pay = "pay_maker_lightning_invoice";
+        for error in [
+            ErrorCode::LightningPaymentNotSubmitted,
+            ErrorCode::LightningNotConfigured,
+            ErrorCode::LightningInsufficientFunds,
+            ErrorCode::RouterNotRunning,
+        ] {
+            assert!(definite_failure(pay, error));
+        }
+        assert!(!definite_failure(pay, ErrorCode::LightningNodeError));
+        assert!(!definite_failure(pay, ErrorCode::Io));
+        for error in [
+            ErrorCode::RouterNotInitialized,
+            ErrorCode::RouterNotFound,
+            ErrorCode::RouterNotRunning,
+            ErrorCode::LightningNodeError,
+        ] {
+            assert!(definite_failure("fund_maker_node", error));
+        }
+        assert!(!definite_failure("fund_maker_node", ErrorCode::Io));
+        assert!(!definite_failure(
+            "start_lightning_routed_swap",
+            ErrorCode::ContractsBroadcasted
+        ));
+    }
 
     #[test]
     fn an_ipv6_host_counts_as_one_client() {

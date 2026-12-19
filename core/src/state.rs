@@ -90,6 +90,9 @@ pub struct TakerInstance {
     pub socks_port: u16,
     /// One swap at a time per wallet.
     pub active_swap: Mutex<Option<ActiveSwap>>,
+    /// Keeps the wallet available for claim fee bumps after its last session leaves.
+    pub ln_recovery: AtomicBool,
+    pub active_ln_swap: Mutex<Option<crate::types::LightningSwapProgressDto>>,
     /// How far a `prepare_swap` in flight has got. It holds the taker for its whole run, so its
     /// own log lines are the only progress there is.
     pub preparation: Arc<Mutex<Option<crate::types::SwapPreparationDto>>>,
@@ -109,7 +112,7 @@ pub struct TakerInstance {
     /// a retry would only queue a second poll behind it.
     pub polls_in_flight: Arc<Mutex<HashSet<String>>>,
     /// Sessions currently looking at this wallet. The Taker is dropped when the last one leaves,
-    /// unless a swap is still running.
+    /// unless a swap or Lightning recovery is still running.
     pub sessions: Mutex<HashSet<SessionId>>,
     /// Held for the Taker's whole life, including its release, so another process on the same
     /// files cannot open this wallet while it is still being written.
@@ -119,6 +122,12 @@ pub struct TakerInstance {
 impl TakerInstance {
     pub fn swap_running(&self) -> bool {
         self.running_swap_id().is_some()
+            || self
+                .active_ln_swap
+                .lock()
+                .ok()
+                .and_then(|s| s.as_ref().map(|p| p.phase.is_running()))
+                .unwrap_or(false)
     }
 
     pub fn running_swap_id(&self) -> Option<String> {
@@ -222,13 +231,17 @@ impl AppState {
             if unseen.is_empty() {
                 break takers;
             }
-            recovery_running = recovery_running || unseen.iter().any(recovering);
+            recovery_running = recovery_running
+                || unseen
+                    .iter()
+                    .any(|t| t.ln_recovery.load(Ordering::Acquire) || recovering(t));
             checked.extend(unseen);
         };
         let swap_running = swap_at_start || takers.iter().any(|taker| taker.swap_running());
         QuitBlockers {
             swap_running,
-            recovery_running,
+            recovery_running: recovery_running
+                || takers.iter().any(|t| t.ln_recovery.load(Ordering::Acquire)),
             running_routers: self.running_routers(),
         }
     }
@@ -263,6 +276,7 @@ impl AppState {
     pub fn idle_now(&self) -> bool {
         let wallets_idle = self.open_takers().iter().all(|taker| {
             !taker.swap_running()
+                && !taker.ln_recovery.load(Ordering::Acquire)
                 && taker
                     .wallet
                     .try_read()
