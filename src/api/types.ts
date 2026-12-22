@@ -76,6 +76,8 @@ export interface QuitBlockers {
   swapRunning: boolean;
   recoveryRunning: boolean;
   runningRouters: string[];
+  /** The running routers with Lightning swaps in flight: stopping one leaves them unwatched. */
+  lightningRouters: string[];
 }
 
 /** The latest published build against this one. `inPlace` is false when Portal can't replace its
@@ -424,7 +426,7 @@ export interface RouterChannel {
   inbound: number;
   isOutbound: boolean;
   confirmations: number | null;
-  state: "pending" | "ready" | "closed" | "open_failed" | "unknown";
+  state: "pending" | "ready" | "closing" | "closed" | "open_failed" | "unknown";
   usable: boolean;
 }
 
@@ -865,12 +867,18 @@ export interface BlocklistImport {
 export interface LightningSwapRequest {
   /** On-chain amount the wallet receives back from the second router. */
   amountSats: number;
-  firstRouter: string;
-  secondRouter: string;
+  /** Left out, openswap picks one from the offerbook. */
+  firstRouter?: string;
+  secondRouter?: string;
   minConfirmations: number;
 }
 
+/** `pending` until recovery settles both hops on-chain. Sent and received amounts of a report
+ * that never got the router's own numbers are what the HTLCs held; its fees read 0. */
+export type LightningReportStatus = "finished" | "pending" | "refunded" | "failed";
+
 export interface LightningSwapReport {
+  status: LightningReportStatus;
   swapId: string;
   firstRouter: string;
   secondRouter: string;
@@ -880,6 +888,8 @@ export interface LightningSwapReport {
   secondFeeSats: number;
   fundingOutpoint: string;
   claimTxid: string;
+  /** Hop 1 refunds recovery broadcast; at most one confirmed. */
+  refundTxids?: string[];
   minConfirmations: number;
   durationSeconds: number;
   completedAt: number;
@@ -890,6 +900,7 @@ export type LightningSwapPhase =
   | "funding"
   | "routing"
   | "claiming"
+  | "settling"
   | "finished"
   | "failed";
 
@@ -915,4 +926,5 @@ export interface PendingLightningSwap {
   valueSat: number | null;
   holdsPreimage: boolean;
   claimAuthorized: boolean;
+  blocksUntilRefund: number | null;
 }

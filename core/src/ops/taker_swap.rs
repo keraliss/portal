@@ -341,16 +341,6 @@ pub async fn start_swap(
         &state.sensitive_operation_active,
         SensitiveOperation::StartSwap,
     )?;
-    // A running on-chain swap holds the taker for hours, preventing claim fee bumps.
-    if instance
-        .ln_recovery
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        return Err(AppError::new(
-            ErrorCode::InvalidInput,
-            "Wait for Lightning recovery to finish before starting another swap.",
-        ));
-    }
     // Checked before the preflight below, which is a network round trip: a stale or missing
     // swap id should fail immediately rather than after one.
     if instance.swap_running() {

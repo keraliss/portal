@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -431,11 +431,20 @@ async fn durable(
         })?
         .to_string();
 
-    // Admission holds a spend back only for its own wallet: a payment stuck on one wallet
-    // cannot double-spend another wallet's coins.
-    // Router wallets are shared across sessions, independent of the selected wallet.
-    let wallet_id = if matches!(name, "send_maker_to_address" | "fund_maker_node") {
-        None
+    // Admission holds a spend back only for its own coins: a payment stuck on one wallet or
+    // router cannot double-spend another's. Routers are shared across sessions, so their
+    // spends are keyed by router, not by the caller's wallet.
+    let wallet_id = if ROUTER_SPENDS.contains(&name) {
+        let router_id = args
+            .get("routerId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    AppError::new(ErrorCode::InvalidInput, "routerId is required"),
+                )
+            })?;
+        Some(portal_core::operations::router_owner(router_id))
     } else {
         state
             .runtime
@@ -488,6 +497,13 @@ async fn durable(
     }
 }
 
+const ROUTER_SPENDS: [&str; 4] = [
+    "send_maker_to_address",
+    "fund_maker_node",
+    "sweep_maker_node",
+    "open_maker_channel",
+];
+
 fn definite_failure(name: &str, code: ErrorCode) -> bool {
     use ErrorCode::*;
     match code {
@@ -502,14 +518,17 @@ fn definite_failure(name: &str, code: ErrorCode) -> bool {
         | LightningNotConfigured
         | LightningInvalidPeer
         | LightningInsufficientFunds => true,
-        SwapInProgress | RpcUnreachable | SensitiveOperationInProgress => {
-            name == "start_lightning_routed_swap"
+        SwapInProgress | RpcUnreachable => name == "start_lightning_routed_swap",
+        // Refused before anything was signed: the guard is taken before the router wallet is
+        // touched.
+        SensitiveOperationInProgress => {
+            name == "start_lightning_routed_swap" || ROUTER_SPENDS.contains(&name)
         }
         RouterBusy => name == "stop_maker",
         RouterNotInitialized | RouterNotFound | RouterNotRunning => {
             name == "pay_maker_lightning_invoice"
                 || name == "stop_maker"
-                || name == "fund_maker_node"
+                || ROUTER_SPENDS.contains(&name)
         }
         LightningNodeError => name == "fund_maker_node",
         _ => false,
@@ -526,16 +545,28 @@ fn unlocked_wallet_id(state: &WebState, session: &str) -> Option<String> {
         .map(|taker| taker.data_dir.display().to_string())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OperationsQuery {
+    /// Asks for the conflicts holding up this router's spends instead of the wallet's.
+    router_id: Option<String>,
+}
+
 async fn operations(
     State(state): State<WebState>,
     headers: HeaderMap,
+    Query(query): Query<OperationsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let caller = authenticate(&state, &headers)?;
     let wallet_id = unlocked_wallet_id(&state, &caller.session);
     let recent = state.journal.recent(100, wallet_id.as_deref());
+    let spender = match query.router_id {
+        Some(router_id) => Some(portal_core::operations::router_owner(&router_id)),
+        None => wallet_id,
+    };
     Ok(Json(json!({
         "operations": recent,
-        "blockingConflicts": state.journal.blocking_conflicts(wallet_id.as_deref()),
+        "blockingConflicts": state.journal.blocking_conflicts(spender.as_deref()),
     })))
 }
 
@@ -629,6 +660,20 @@ mod tests {
             assert!(definite_failure("fund_maker_node", error));
         }
         assert!(!definite_failure("fund_maker_node", ErrorCode::Io));
+        for name in super::ROUTER_SPENDS {
+            for error in [
+                ErrorCode::InvalidInput,
+                ErrorCode::SensitiveOperationInProgress,
+                ErrorCode::RouterNotInitialized,
+                ErrorCode::RouterNotFound,
+                ErrorCode::RouterNotRunning,
+            ] {
+                assert!(definite_failure(name, error), "{name} {error:?}");
+            }
+            assert!(!definite_failure(name, ErrorCode::Internal), "{name}");
+        }
+        assert!(!definite_failure("sweep_maker_node", ErrorCode::LightningNodeError));
+        assert!(!definite_failure("open_maker_channel", ErrorCode::LightningNodeError));
         assert!(!definite_failure(
             "start_lightning_routed_swap",
             ErrorCode::ContractsBroadcasted

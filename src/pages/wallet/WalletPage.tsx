@@ -29,6 +29,7 @@ import {
   formatNumber,
   formatRelativeTime,
   getTransactionKind,
+  LIGHTNING_REPORT_STATUS,
 } from "../../lib/wallet-format";
 
 type UtxoFilter = "all" | "regular" | "contract" | "swap";
@@ -451,7 +452,7 @@ export function WalletPage() {
             {filteredTx.length === 0 && (txFilter === "lightning" || (pendingSends.length === 0 && !historyPending)) && (
               <p className="px-3 py-6 text-center text-[13px] text-subtle">
                 {txFilter === "lightning"
-                  ? lightningError ? "Could not load Lightning reports." : lightningHistory ? "No completed Lightning swaps yet." : "Loading Lightning reports…"
+                  ? lightningError ? "Could not load Lightning reports." : lightningHistory ? "No Lightning swaps yet." : "Loading Lightning reports…"
                   : historyStatus === "error"
                     ? `Transaction history unavailable: ${historyError ?? "Electrum query failed."}`
                     : syncStatus === "error"
@@ -473,7 +474,10 @@ export function WalletPage() {
                     <span className="flex items-center gap-2.5">
                       <Zap size={17} className="text-primary" />
                       <span className="flex flex-col gap-1">
-                        <span className="text-[12px] font-medium text-foreground">Routed Lightning swap</span>
+                        <span className="text-[12px] font-medium text-foreground">
+                          Routed Lightning swap
+                          {tx.status !== "finished" && ` · ${LIGHTNING_REPORT_STATUS[tx.status].label}`}
+                        </span>
                         <span className="text-[10.5px] text-subtle">{formatTimestamp(tx.completedAt)}</span>
                       </span>
                     </span>

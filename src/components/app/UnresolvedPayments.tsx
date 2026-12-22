@@ -1,5 +1,7 @@
 import { AlertTriangle } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import type { UnresolvedOperation } from "../../api/host-contract";
+import { operations } from "../../platform";
 import { Button } from "../ui/inputs";
 import { Identifier, Notice, SatsAmount } from "../ui/display";
 import { formatRelativeTime } from "../../lib/wallet-format";
@@ -84,6 +86,78 @@ export function UnresolvedPayments({ verb }: { verb: "sending" | "swapping" }) {
             </div>
           );
         })}
+      </div>
+    </Notice>
+  );
+}
+
+const ROUTER_SPEND_LABELS: Record<string, string> = {
+  send_maker_to_address: "A send",
+  fund_maker_node: "A node funding",
+  sweep_maker_node: "A node sweep",
+  open_maker_channel: "A channel open",
+};
+
+/**
+ * The router's counterpart: an unresolved send, node funding, node sweep or channel open
+ * holds up that router's next one, and only the owner can say what happened to it.
+ */
+export function RouterUnresolvedPayments({ routerId }: { routerId: string }) {
+  const [blocking, setBlocking] = useState<UnresolvedOperation[]>([]);
+  const [working, setWorking] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setBlocking(await operations.blocking(routerId).catch(() => []));
+  }, [routerId]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), 60_000);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  if (blocking.length === 0) return null;
+
+  return (
+    <Notice tone="warning" icon={<AlertTriangle size={16} strokeWidth={2} />} className="mt-4">
+      <div className="flex flex-col gap-3">
+        <p>
+          {blocking.length === 1 ? "An earlier payment from this router is" : `${blocking.length} earlier payments from this router are`}{" "}
+          unconfirmed, so its sends, node transfers and channel opens are paused. Trying again
+          now could pay twice.
+        </p>
+        {blocking.map((op) => (
+          <div key={op.operationId} className="flex flex-col gap-2 border-t border-line pt-3">
+            <span className="text-[12.5px] text-foreground">
+              {ROUTER_SPEND_LABELS[op.kind] ?? "A payment"}
+              {op.request?.amountSats != null && (
+                <> of <SatsAmount sats={op.request.amountSats} /></>
+              )}
+              {op.request?.address && <> to <Identifier value={op.request.address} /></>}
+              {" · "}
+              {formatRelativeTime(op.createdAt)}
+            </span>
+            <span className="text-[11.5px] text-subtle">
+              Check the router wallet, the node wallet and the channel list for it before going
+              on.
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={working === op.operationId}
+              onClick={() => {
+                setWorking(op.operationId);
+                void operations
+                  .acknowledge(op.operationId)
+                  .then(refresh)
+                  .catch(() => {})
+                  .finally(() => setWorking(null));
+              }}
+            >
+              It didn't go through — let me try again
+            </Button>
+          </div>
+        ))}
       </div>
     </Notice>
   );

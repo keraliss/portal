@@ -570,7 +570,7 @@ export function MarketPage() {
         <div>
           <h1 className="font-header text-[26px] font-bold leading-none text-foreground">Market</h1>
           <p className="mt-1.5 max-w-lg text-[13px] text-muted">
-            Router offers as last fetched. Refresh to fetch them now.
+            Router offers as last fetched. Refresh re-asks routers whose offer is over 30 minutes old; Poll asks one now.
           </p>
         </div>
         <Button
@@ -805,19 +805,17 @@ export function MarketPage() {
                         >
                           Calculate
                         </TooltipButton>
-                        {router.state !== "good" && (
-                          <TooltipButton
-                            tooltip={
-                              refreshing
-                                ? "The market is syncing. Poll once it finishes."
-                                : "Ask this router for a fresh offer now and update its availability and fee data."
-                            }
-                            onClick={() => void poll(router.address)}
-                            disabled={isPolling || refreshing}
-                          >
-                            {isPolling ? "Polling..." : "Poll"}
-                          </TooltipButton>
-                        )}
+                        <TooltipButton
+                          tooltip={
+                            refreshing
+                              ? "The market is syncing. Poll once it finishes."
+                              : "Ask this router for a fresh offer now and update its availability, fees and Lightning limits."
+                          }
+                          onClick={() => void poll(router.address)}
+                          disabled={isPolling || refreshing}
+                        >
+                          {isPolling ? "Polling..." : "Poll"}
+                        </TooltipButton>
                         <TooltipButton
                           tooltip="Remove this router from your local offerbook so it no longer appears in market results."
                           onClick={() => setRemoveTarget({ address: router.address, suppressed: false })}

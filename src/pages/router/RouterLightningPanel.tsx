@@ -41,6 +41,7 @@ function ChannelState({ channel }: { channel: RouterChannel }) {
   if (channel.state === "ready" && !channel.usable) return <StatusChip tone="warning">Offline</StatusChip>;
   if (channel.state === "ready") return <StatusChip tone="success">Ready</StatusChip>;
   if (channel.state === "closed") return <StatusChip tone="subtle">Closed</StatusChip>;
+  if (channel.state === "closing") return <StatusChip tone="warning">Closing</StatusChip>;
   if (channel.state === "open_failed") return <StatusChip tone="danger">Failed</StatusChip>;
   const conf = channel.confirmations !== null ? ` · ${channel.confirmations} conf` : "";
   return <StatusChip tone="warning">Pending{conf}</StatusChip>;
@@ -65,8 +66,10 @@ function ChannelCard({
   onClose: () => void;
 }) {
   const alias = KNOWN_PEERS.find((p) => p.uri.startsWith(`${channel.counterparty}@`))?.alias;
-  const total = channel.outbound + channel.inbound;
-  const sendShare = total > 0 ? Math.round((channel.outbound / total) * 100) : 0;
+  const locked = Math.max(0, channel.capacity - channel.outbound - channel.inbound);
+  const denom = channel.capacity > 0 ? channel.capacity : channel.outbound + channel.inbound;
+  const sendPct = denom > 0 ? Math.round((channel.outbound / denom) * 100) : 0;
+  const lockedPct = denom > 0 ? Math.min(100 - sendPct, Math.round((locked / denom) * 100)) : 0;
   const pending = channel.state === "pending";
   const closable = channel.state !== "closed" && channel.state !== "open_failed";
 
@@ -76,17 +79,23 @@ function ChannelCard({
         <div className="flex min-w-0 items-center gap-2.5">
           <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${channelDotClass(channel)}`} />
           <div className="min-w-0">
+            <span className="block font-mono text-[9.5px] uppercase tracking-[0.16em] text-subtle">
+              Peer node
+            </span>
             <div className="flex items-center gap-1.5">
               <span
                 className="truncate font-mono text-[13.5px] font-semibold text-foreground"
-                title={channel.counterparty}
+                title={`Lightning peer node ID (not a Bitcoin address): ${channel.counterparty}`}
               >
                 {alias ?? short(channel.counterparty)}
               </span>
-              <CopyButton text={channel.counterparty} title="Copy peer ID" />
+              <CopyButton text={channel.counterparty} title="Copy peer node ID (not a Bitcoin address)" />
             </div>
             {alias && (
-              <span className="block truncate font-mono text-[10.5px] text-subtle" title={channel.counterparty}>
+              <span
+                className="block truncate font-mono text-[10.5px] text-subtle"
+                title={`Lightning peer node ID: ${channel.counterparty}`}
+              >
                 {short(channel.counterparty)}
               </span>
             )}
@@ -119,30 +128,53 @@ function ChannelCard({
       </div>
 
       <div className="mt-3.5">
-        <div className="h-2 overflow-hidden rounded-pill bg-line-strong">
+        <div className="flex h-2 overflow-hidden rounded-pill bg-line-strong">
           {pending ? (
             <div className="h-full w-full bg-[repeating-linear-gradient(135deg,var(--color-primary)_0_6px,transparent_6px_12px)] opacity-60" />
           ) : (
-            <div
-              className="h-full bg-primary transition-[width] duration-300"
-              style={{ width: `${sendShare}%` }}
-            />
+            <>
+              <div
+                className="h-full bg-primary transition-[width] duration-300"
+                style={{ width: `${sendPct}%` }}
+              />
+              {lockedPct > 0 && (
+                <div
+                  className="h-full bg-warning/65 transition-[width] duration-300"
+                  style={{ width: `${lockedPct}%` }}
+                  title={`${formatNumber(locked)} sats locked in-flight or reserve`}
+                />
+              )}
+            </>
           )}
         </div>
         <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[10.5px] text-subtle">
-          <span>{pending ? "Waiting for confirmations" : `${sendShare}% outbound`}</span>
+          <span>
+            {pending
+              ? "Waiting for confirmations"
+              : channel.state === "closing"
+                ? "Closing: funds return once in-flight payments clear and the close confirms"
+                : `${sendPct}% spendable`}
+          </span>
           <span>{channel.isOutbound ? "Opened by you" : "Opened by peer"}</span>
         </div>
+        {!pending && locked > 0 && (
+          <p className="mt-1 font-mono text-[10.5px] text-warning">
+            {formatNumber(locked)} sats locked (in-flight swap or channel reserve)
+          </p>
+        )}
       </div>
 
       <div className="mt-auto pt-4">
         <div className="flex items-center justify-between gap-3 border-t border-line pt-3.5">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-subtle">ID</span>
-            <span className="truncate font-mono text-[11px] text-muted" title={channel.channelId}>
+            <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-subtle">Channel ID</span>
+            <span
+              className="truncate font-mono text-[11px] text-muted"
+              title={`Lightning channel ID (not a Bitcoin address): ${channel.channelId}`}
+            >
               {short(channel.channelId)}
             </span>
-            <CopyButton text={channel.channelId} title="Copy channel ID" />
+            <CopyButton text={channel.channelId} title="Copy channel ID (not a Bitcoin address)" />
           </div>
           {closable && (
             <Button size="sm" variant="secondary" onClick={onClose}>
@@ -217,7 +249,7 @@ function OpenChannelModal({
   const pushFailure = useToastStore((s) => s.pushFailure);
   const [peer, setPeer] = useState("");
   const [amountInput, setAmountInput] = useState("");
-  const [visibility, setVisibility] = useState<"private" | "public">("private");
+  const [visibility, setVisibility] = useState<"private" | "public">("public");
   const [pushInput, setPushInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -1012,15 +1044,19 @@ export function RouterLightningPanel({
                   {sw.fundingHeight !== null && <span>Funding height {sw.fundingHeight}</span>}
                   {sw.authorizedHeight !== null && <span>Claim authorized at block {sw.authorizedHeight}</span>}
                 </div>
-                {[["Swap ID", sw.id], ["Funding output", sw.fundingOutpoint], ["Refund transaction", sw.refundTxid]].map(
-                  ([label, value]) => value && (
-                    <div key={label} className="flex flex-wrap items-center gap-2 text-[11px]">
-                      <span className="text-subtle">{label}</span>
-                      <Identifier value={short(value)} />
-                      <CopyButton text={value} title={`Copy ${label}`} />
-                    </div>
-                  ),
-                )}
+                <Disclosure label="Technical details">
+                  <div className="flex flex-col gap-1.5 text-[11px]">
+                    {[["Swap ID", sw.id], ["Funding output", sw.fundingOutpoint], ["Refund transaction", sw.refundTxid]].map(
+                      ([label, value]) => value && (
+                        <div key={label} className="flex flex-wrap items-center gap-2">
+                          <span className="text-subtle">{label}</span>
+                          <Identifier value={short(value)} />
+                          <CopyButton text={value} title={`Copy ${label}`} />
+                        </div>
+                      ),
+                    )}
+                  </div>
+                </Disclosure>
               </div>
             ))}
           </div>

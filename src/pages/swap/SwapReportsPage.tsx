@@ -9,6 +9,7 @@ import {
   formatBlockWait,
   formatDuration,
   formatRelativeTime,
+  LIGHTNING_REPORT_STATUS,
   swapStatusPresentation,
 } from "../../lib/wallet-format";
 import { useToastStore } from "../../store/toast";
@@ -109,7 +110,7 @@ export function SwapReportsPage() {
   }, [lnReports, sortField, sortDir]);
 
   const lnStats = useMemo(() => {
-    const all = lnReports ?? [];
+    const all = (lnReports ?? []).filter((r) => r.status === "finished");
     const totalVolume = all.reduce((sum, r) => sum + r.sentSats, 0);
     const totalFees = all.reduce((sum, r) => sum + r.firstFeeSats + r.secondFeeSats, 0);
     return { total: all.length, totalVolume, totalFees };
@@ -186,18 +187,19 @@ export function SwapReportsPage() {
               )}
               {lnSorted.map((r) => {
                 const fee = r.firstFeeSats + r.secondFeeSats;
+                const status = LIGHTNING_REPORT_STATUS[r.status];
                 return (
                   <Link
                     key={r.swapId}
                     to={`/swap/reports/lightning/${encodeURIComponent(r.swapId)}`}
                     className="grid cursor-pointer grid-cols-[auto_1.3fr_0.9fr_0.7fr_0.9fr_0.6fr_0.9fr] items-center gap-3 px-4.5 py-3 text-left outline-none transition-colors duration-200 hover:bg-[var(--color-hover)] focus-visible:shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--color-primary)_45%,transparent)]"
                   >
-                    <StatusChip tone="success" shape="tile" className="h-[34px] w-[34px] justify-center px-0">
+                    <StatusChip tone={status.chip} shape="tile" className="h-[34px] w-[34px] justify-center px-0">
                       <Zap size={16} strokeWidth={2} />
                     </StatusChip>
                     <span className="flex min-w-0 flex-col gap-1">
                       <Identifier value={r.swapId} className="text-[12px] leading-[1.45] text-muted" />
-                      <StatusChip tone="success" className="self-start">Success</StatusChip>
+                      <StatusChip tone={status.chip} className="self-start">{status.label}</StatusChip>
                     </span>
                     <span className="font-mono text-[11.5px] text-subtle">
                       {formatRelativeTime(r.completedAt)}

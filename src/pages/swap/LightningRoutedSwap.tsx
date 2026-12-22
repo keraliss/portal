@@ -4,9 +4,12 @@ import { Link, useNavigate } from "react-router-dom";
 import {
   clearLightningSwapProgress,
   getBalances,
+  getBtcPrice,
   getLightningSwapProgress,
+  getOffers,
   listLightningSwapReports,
   listPendingLightningSwaps,
+  pollRouter,
   recoverLightningSwaps,
   startLightningRoutedSwap,
   syncOfferbook,
@@ -24,6 +27,7 @@ import {
   BalanceAmount,
   Card,
   CopyButton,
+  Disclosure,
   Identifier,
   Notice,
   SatsAmount,
@@ -32,7 +36,7 @@ import {
 import { Button, SegmentedToggle, TextField } from "../../components/ui/inputs";
 import { advertisedFee, lightningRouters, LiveRouterPicker, type LnRouterOption, routerFits } from "../../lib/lightning-routers";
 import { routerName } from "../../lib/market-format";
-import { formatNumber, parsePositiveSats } from "../../lib/wallet-format";
+import { formatNumber, formatUnitAmount, parsePositiveSats, type Unit, useUnitAmount } from "../../lib/wallet-format";
 import { chainName, useConnectionStore } from "../../store/connection";
 import { useToastStore } from "../../store/toast";
 import { useWalletCacheStore } from "../../store/wallet-cache";
@@ -48,6 +52,59 @@ const STEPS = [
   "Claim hop 2 on-chain",
 ];
 
+const shortId = (value: string) =>
+  value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value;
+
+function baseSwapId(swapId: string): string {
+  return swapId.replace(/-(in|out)$/, "");
+}
+
+function formatRecoveryRow(row: string): string {
+  const sep = row.indexOf(": ");
+  if (sep < 0) return row;
+  const id = row.slice(0, sep);
+  const status = row.slice(sep + 2);
+  const isIn = id.endsWith("-in");
+  const isOut = id.endsWith("-out");
+  const base = baseSwapId(id);
+  const hop = isIn ? "Hop 1 (your funds)" : isOut ? "Hop 2 (payout)" : "Swap";
+  const tag = base.length >= 6 ? `…${base.slice(-6)}` : base;
+  const detail =
+    status === "pending"
+      ? isIn
+        ? "Still waiting for refund timelock (not mature yet)."
+        : "Still waiting to settle."
+      : status === "claim confirmed"
+        ? "Claim confirmed on-chain."
+        : status === "router refund confirmed"
+          ? "Router refund confirmed on-chain."
+          : status === "resolved on-chain"
+            ? "Resolved on-chain."
+            : status === "check failed, record kept"
+              ? "Check failed — record kept for the next pass."
+              : status;
+  return `${hop} (${tag}): ${detail}`;
+}
+
+function pendingRecordSummary(record: PendingLightningSwap): string {
+  const blocks = record.blocksUntilRefund;
+  if (record.direction === "swap-in") {
+    if (blocks === 0) return "Refund timelock reached — ready to refund on next recovery check.";
+    if (blocks !== null) {
+      return `Waiting for refund timelock — ${formatNumber(blocks)} ${blocks === 1 ? "block" : "blocks"} left (of ${formatNumber(record.locktime)}).`;
+    }
+    return `Waiting for confirmation and ${formatNumber(record.locktime)}-block refund timelock.`;
+  }
+  if (record.claimAuthorized) {
+    return "Claim authorized — waiting for on-chain confirmation.";
+  }
+  if (blocks === 0) return "Claim was not authorized — Hop 2 timelock expired; Hop 1 will refund after its timelock.";
+  if (blocks !== null) {
+    return `Claim was not authorized — Hop 2 expires in ${formatNumber(blocks)} ${blocks === 1 ? "block" : "blocks"}; Hop 1 will refund after its timelock.`;
+  }
+  return "Claim was not authorized — Hop 1 will refund after its timelock.";
+}
+
 function phaseIndex(phase: LightningSwapPhase): number {
   switch (phase) {
     case "negotiating":
@@ -57,6 +114,7 @@ function phaseIndex(phase: LightningSwapPhase): number {
     case "routing":
       return 2;
     case "claiming":
+    case "settling":
       return 3;
     case "finished":
       return 4;
@@ -75,6 +133,8 @@ function phaseTitle(phase: LightningSwapPhase): string {
       return "Routing";
     case "claiming":
       return "Claiming";
+    case "settling":
+      return "Settling";
     case "finished":
       return "Complete";
     case "failed":
@@ -215,7 +275,9 @@ export function LightningRoutedSwap() {
   const [reportsError, setReportsError] = useState(false);
   const [recovering, setRecovering] = useState(false);
 
-  const [amountInput, setAmountInput] = useState("");
+  const [btcPrice, setBtcPrice] = useState<number | null>(null);
+  const [btcPriceCached, setBtcPriceCached] = useState(false);
+  const { unit, input: amountInput, setInput: setAmountInput, changeUnit, sats: amountSats } = useUnitAmount(btcPrice);
   const [firstSelected, setFirstSelected] = useState<string | null>(null);
   const [secondSelected, setSecondSelected] = useState<string | null>(null);
   const [minConfirms, setMinConfirms] = useState<(typeof CONFIRM_OPTIONS)[number]>("1");
@@ -263,6 +325,16 @@ export function LightningRoutedSwap() {
   }, []);
 
   useEffect(() => {
+    // Best-effort, as on the other amount fields: without a price the USD unit stays disabled.
+    void getBtcPrice()
+      .then((p) => {
+        setBtcPrice(p.usd);
+        setBtcPriceCached(p.cached);
+      })
+      .catch(() => setBtcPrice(null));
+  }, []);
+
+  useEffect(() => {
     void loadOffers();
     void loadSideData();
     void loadProgress();
@@ -294,6 +366,7 @@ export function LightningRoutedSwap() {
     };
     const listeners = [
       subscribe("ln-swap://finished", refresh),
+      subscribe("ln-swap://settling", refresh),
       subscribe("ln-swap://failed", refresh),
     ];
     return () => {
@@ -305,6 +378,9 @@ export function LightningRoutedSwap() {
     setSyncingOffers(true);
     try {
       await syncOfferbook();
+      // A sync skips offers under 30 minutes old, and Lightning limits move with every payment.
+      const book = await getOffers();
+      await Promise.allSettled(book.good.map((r) => pollRouter(r.address)));
       await loadOffers();
     } catch (e) {
       pushFailure(e, "Could not refresh offers.");
@@ -330,9 +406,11 @@ export function LightningRoutedSwap() {
     }
   }
 
-  const parsedAmount = parsePositiveSats(amountInput);
-  const invalidAmount = !!amountInput.trim() && parsedAmount === null;
-  const amount = parsedAmount ?? 0;
+  // Sats stay whole: "1.5" in sats is a typo, not 2 sats.
+  const invalidAmount =
+    !!amountInput.trim() && (amountSats <= 0 || (unit === "sats" && parsePositiveSats(amountInput) === null));
+  const amount = invalidAmount ? 0 : amountSats;
+  const otherUnits = (["sats", "btc", "usd"] as Unit[]).filter((u) => u !== unit);
   const routers = useMemo(
     () => offers.filter((r) => r.requiredConfirms <= Number(minConfirms)),
     [offers, minConfirms],
@@ -417,10 +495,18 @@ export function LightningRoutedSwap() {
 
   const swapInCount = routers.filter((r) => r.terms.swapIn).length;
   const swapOutCount = routers.filter((r) => r.terms.swapOut).length;
-  const bothReady = supported && !pendingError && !pending.length && !offersError && !progressError && Boolean(resolvedHop1 && resolvedHop2) && amount > 0;
+  const bothReady = supported && Boolean(resolvedHop1 && resolvedHop2) && amount > 0;
 
-  const problem = invalidAmount
-    ? "Enter a whole number of sats."
+  // Every reason the start button can be disabled, so it never sits greyed out unexplained.
+  const blocked = !supported
+    ? "Routed Lightning swaps are limited to regtest and signet."
+    : recovering
+      ? "Lightning recovery is running. Wait for it to finish."
+      : null;
+  const problem = blocked
+    ? blocked
+    : invalidAmount
+    ? unit === "sats" ? "Enter a whole number of sats." : "Enter a valid amount."
     : amount <= 0
       ? null
       : routers.length < 2
@@ -488,6 +574,20 @@ export function LightningRoutedSwap() {
     return "idle";
   };
 
+  const pendingGroups = useMemo(() => {
+    const map = new Map<string, PendingLightningSwap[]>();
+    for (const record of pending) {
+      const key = baseSwapId(record.swapId);
+      const list = map.get(key);
+      if (list) list.push(record);
+      else map.set(key, [record]);
+    }
+    return [...map.entries()].map(([id, records]) => ({
+      id,
+      records: [...records].sort((a, b) => (a.direction === "swap-in" ? -1 : b.direction === "swap-in" ? 1 : 0)),
+    }));
+  }, [pending]);
+
   return (
     <div className="flex flex-col gap-4">
       {!supported && (
@@ -507,7 +607,9 @@ export function LightningRoutedSwap() {
       )}
       {recoveryRows.length > 0 && (
         <Notice tone="warning" action={<Button size="sm" onClick={() => setRecoveryRows([])}>Dismiss</Button>}>
-          {recoveryRows.map((row) => <p className="break-all" key={row}>{row}</p>)}
+          <div className="flex flex-col gap-1">
+            {recoveryRows.map((row) => <p key={row}>{formatRecoveryRow(row)}</p>)}
+          </div>
         </Notice>
       )}
       {pendingError && !running && (
@@ -515,31 +617,54 @@ export function LightningRoutedSwap() {
           Could not check for unresolved Lightning swaps.
         </Notice>
       )}
-      {pending.length > 0 && !running && !pendingError && (
+      {pendingGroups.length > 0 && !running && !pendingError && (
         <Notice tone="warning" icon={<ShieldAlert size={15} strokeWidth={2} className="flex-none text-warning" />}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span>
-              {pending.length} unresolved Lightning swap {pending.length === 1 ? "record" : "records"} in this wallet.
-              Keep Portal open. It checks for claims and refunds every two minutes.
-            </span>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex flex-col gap-1">
+              <strong className="text-foreground">
+                {pendingGroups.length} unresolved Lightning {pendingGroups.length === 1 ? "swap" : "swaps"}
+              </strong>
+              <span>
+                Nothing for you to do. Keep Portal open — it checks for claims and refunds automatically as new blocks arrive.
+              </span>
+            </div>
             <Button size="sm" variant="secondary" loading={recovering} onClick={() => void runRecovery()}>
-              Run Lightning recovery
+              Check recovery now
             </Button>
           </div>
-          {pending.map((record) => (
-            <div key={record.swapId} className="mt-3 flex flex-col gap-1 border-t border-line pt-3">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <strong>{record.direction === "swap-in" ? "On-chain → Lightning" : "Lightning → On-chain"}</strong>
-                {record.valueSat !== null && <SatsAmount sats={record.valueSat} />}
-                <span>Refund delay {record.locktime} blocks</span>
-                {record.direction === "swap-out" && (
-                  <span>{record.claimAuthorized ? "Claim authorized" : "Awaiting claim authorization"}</span>
-                )}
-              </div>
-              <span className="break-all font-mono text-[11px] text-muted">Swap ID {record.swapId}</span>
-              {record.fundingOutpoint && (
-                <span className="break-all font-mono text-[11px] text-muted">Funding output {record.fundingOutpoint}</span>
-              )}
+          {pendingGroups.map((group) => (
+            <div key={group.id} className="mt-3 flex flex-col gap-2.5 border-t border-line pt-3">
+              {group.records.map((record) => (
+                <div key={record.swapId} className="flex flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                    <strong className="text-foreground">
+                      {record.direction === "swap-in" ? "Hop 1 · Your funds" : "Hop 2 · Payout"}
+                    </strong>
+                    {record.valueSat !== null && <SatsAmount sats={record.valueSat} className="font-semibold text-foreground" />}
+                  </div>
+                  <p className="text-[12px] text-muted">{pendingRecordSummary(record)}</p>
+                </div>
+              ))}
+              <Disclosure label="Technical details">
+                <div className="flex flex-col gap-1.5 text-[11px] text-muted">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-subtle">Swap ID</span>
+                    <Identifier value={shortId(group.id)} />
+                    <CopyButton text={group.id} title="Copy swap ID" />
+                  </div>
+                  {group.records.map((record) =>
+                    record.fundingOutpoint ? (
+                      <div key={record.swapId} className="flex flex-wrap items-center gap-2">
+                        <span className="text-subtle">
+                          {record.direction === "swap-in" ? "Hop 1 funding" : "Hop 2 funding"}
+                        </span>
+                        <Identifier value={shortId(record.fundingOutpoint)} />
+                        <CopyButton text={record.fundingOutpoint} title="Copy funding outpoint" />
+                      </div>
+                    ) : null,
+                  )}
+                </div>
+              </Disclosure>
             </div>
           ))}
         </Notice>
@@ -558,7 +683,9 @@ export function LightningRoutedSwap() {
                   ? "Swap complete"
                   : progress.phase === "failed"
                     ? "Swap failed"
-                    : "Routed Lightning Swap"}
+                    : progress.phase === "settling"
+                      ? "Waiting for the claim"
+                      : "Routed Lightning Swap"}
               </h3>
               <StatusChip
                 tone={
@@ -573,7 +700,9 @@ export function LightningRoutedSwap() {
                   ? "Done"
                   : progress.phase === "failed"
                     ? "Failed"
-                    : "In progress"}
+                    : progress.phase === "settling"
+                      ? "Settling"
+                      : "In progress"}
               </StatusChip>
             </div>
 
@@ -589,6 +718,9 @@ export function LightningRoutedSwap() {
             />
 
             {progress.error && <Notice tone="danger">{progress.error}</Notice>}
+            {progress.phase === "settling" && (
+              <Notice>Claim broadcast. Waiting for 1 confirmation.</Notice>
+            )}
 
             {(progress.fundingOutpoint || progress.claimTxid) && (
               <div className="flex flex-col gap-2.5 rounded-control border border-line bg-surface-raised px-3.5 py-3 text-[11.5px]">
@@ -661,14 +793,44 @@ export function LightningRoutedSwap() {
               </Button>
             </div>
 
-            <TextField
-              label="Swap amount before mining fees (sats)"
-              inputMode="numeric"
-              placeholder="0"
-              value={amountInput}
-              onChange={(e) => setAmountInput(e.target.value)}
-              hint={`Spendable: ${formatNumber(spendable)} sats · router fees are added on top`}
-            />
+            <div className="flex flex-col gap-2">
+              <div className="grid grid-cols-[1fr_auto] items-end gap-3">
+                <TextField
+                  label="Swap amount before mining fees"
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={amountInput}
+                  onChange={(e) => setAmountInput(e.target.value)}
+                />
+                <SegmentedToggle
+                  groupId="ln-swap-unit"
+                  value={unit}
+                  onChange={changeUnit}
+                  options={[
+                    { value: "sats", label: "sats" },
+                    { value: "btc", label: "BTC" },
+                    {
+                      value: "usd",
+                      label: "USD",
+                      disabled: btcPrice === null,
+                      title:
+                        btcPrice === null
+                          ? "BTC price unavailable"
+                          : btcPriceCached
+                            ? "Using the last saved BTC price because the live update failed"
+                            : undefined,
+                    },
+                  ]}
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1 text-[11px] text-subtle">
+                <div className="flex items-center gap-4">
+                  <span>{formatUnitAmount(amount, otherUnits[0], btcPrice) ?? "—"}</span>
+                  <span>{formatUnitAmount(amount, otherUnits[1], btcPrice) ?? "—"}</span>
+                </div>
+                <span>Spendable: {formatNumber(spendable)} sats · router fees are added on top</span>
+              </div>
+            </div>
 
             <div className="flex flex-col gap-3 border-t border-dashed border-line pt-4">
               <div className="flex items-center justify-between gap-2">
@@ -705,9 +867,9 @@ export function LightningRoutedSwap() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-dashed border-line pt-4">
               <div>
-                <span className="text-[12.5px] font-medium text-muted">HTLC confirmations</span>
+                <span className="text-[12.5px] font-medium text-muted">Hop 1 confirmations</span>
                 <p className="text-[11px] text-subtle">
-                  Minimum funding confirmations. Hop 2 also waits for at least 6 confirmations before claim authorization.
+                  Hop 1 waits for your choice; Hop 2 always waits for 6 confirmations, plus 1 for the final claim.
                 </p>
               </div>
               <SegmentedToggle

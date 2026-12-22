@@ -242,9 +242,13 @@ impl From<TakerError> for AppError {
             }
             _ => None,
         };
+        let message = match e {
+            TakerError::General(reason) => reason,
+            e => format!("{e:?}"),
+        };
         Self {
             code,
-            message: format!("{e:?}"),
+            message,
             details,
         }
     }

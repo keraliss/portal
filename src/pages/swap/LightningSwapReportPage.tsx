@@ -8,6 +8,7 @@ import { Button } from "../../components/ui/inputs";
 import {
   HOP_ACCENTS,
   OUTGOING_ACCENT,
+  ReportFailureBanner,
   ReportHeader,
   ReportHero,
   Row,
@@ -16,7 +17,7 @@ import {
   satsToBtc,
 } from "../../components/ui/report";
 import { routerName } from "../../lib/market-format";
-import { formatDuration } from "../../lib/wallet-format";
+import { formatDuration, LIGHTNING_REPORT_STATUS } from "../../lib/wallet-format";
 
 export function LightningSwapReportPage() {
   const { swapId } = useParams<{ swapId: string }>();
@@ -86,7 +87,7 @@ export function LightningSwapReportPage() {
         backTo="/swap/reports?mode=lightning"
         backLabel="Back to Swap Reports"
         swapId={report.swapId}
-        status="success"
+        status={LIGHTNING_REPORT_STATUS[report.status].swapStatus}
         action={
           <Button size="sm" variant="secondary" onClick={() => setJsonOpen(true)}>
             <Braces size={14} strokeWidth={1.8} />
@@ -94,6 +95,18 @@ export function LightningSwapReportPage() {
           </Button>
         }
       />
+
+      {report.status !== "finished" && !(report.status === "pending" && report.claimTxid) && (
+        <ReportFailureBanner
+          errorMessage={
+            report.status === "pending"
+              ? "Not settled yet. Keep Portal running: recovery confirms the claim, or refunds hop 1 after its refund delay."
+              : report.status === "refunded"
+                ? "The swap did not complete. Your hop 1 funds were refunded to this wallet."
+                : "The swap did not complete, and no refund of hop 1 was seen. Check the funding transaction on-chain."
+          }
+        />
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.3fr)_1fr]">
         <div className="flex flex-col gap-4">
@@ -125,14 +138,14 @@ export function LightningSwapReportPage() {
               accent={OUTGOING_ACCENT}
               arrow="↗"
             />
-            <TxArtifact
+            {report.claimTxid && <TxArtifact
               label="Claim Transaction"
               caption="Hop 2 amount before the claim transaction’s mining fee."
               txid={report.claimTxid}
               amountSats={report.receivedSats}
               accent={HOP_ACCENTS[0]}
               arrow="↙"
-            />
+            />}
           </SectionCard>
         </div>
 

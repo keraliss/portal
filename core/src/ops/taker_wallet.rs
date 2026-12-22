@@ -243,14 +243,14 @@ async fn open_taker(
     // Registered before `Taker::init`, not after: the threads it starts log straight away, and
     // only a registered wallet can claim their unattributed lines.
     crate::logging::register_wallet(config.wallet_name.clone(), key.to_path_buf());
-    let (taker, pending, outcomes) = tokio::task::spawn_blocking(move || {
+    let (taker, records, outcomes) = tokio::task::spawn_blocking(move || {
         let _log = crate::logging::wallet_scope(wallet_key.clone());
         let _watch = crate::logging::watch_init_phases(sink, wallet_key);
         let (watch, outcomes) = super::taker_lightning::watch_recovery();
         Taker::init(init_cfg).map(|taker| {
             drop(watch);
-            let pending = taker.list_lightning_swaps().map_or(true, |r| !r.is_empty());
-            (taker, pending, outcomes.take())
+            let records = taker.list_lightning_swaps().ok();
+            (taker, records, outcomes.take())
         })
     })
     .await
@@ -287,16 +287,17 @@ async fn open_taker(
         sessions: Mutex::new(HashSet::from([session.to_string()])),
         dir_lock: Mutex::new(Some(dir_lock)),
     });
-    if !outcomes.is_empty() {
+    let pending = records.as_ref().is_none_or(|r| !r.is_empty());
+    let unsettled = {
         let app = state.clone();
         let wallet = instance.clone();
         tokio::task::spawn_blocking(move || {
-            super::taker_lightning::reconcile(&app, &wallet, &outcomes)
+            super::taker_lightning::reconcile(&app, &wallet, &outcomes, records.as_deref())
         })
         .await
-        .map_err(AppError::internal)?;
-    }
-    if pending {
+        .map_err(AppError::internal)?
+    };
+    if pending || unsettled {
         super::taker_lightning::schedule_recovery(state, &instance);
     }
     chain_backend::record_network_once(
@@ -622,6 +623,8 @@ fn spawn_release(state: &Arc<AppState>, taker: Arc<TakerInstance>) {
 }
 
 const SHUTDOWN_OPENING_WAIT: Duration = Duration::from_secs(30);
+/// Above the twenty-odd seconds a Taker's `Drop` is measured to take over Tor.
+const SHUTDOWN_RELEASE_WAIT: Duration = Duration::from_secs(60);
 
 /// Drops every wallet and waits for all of them to finish saving. For the quit paths only.
 ///
@@ -665,8 +668,15 @@ pub fn shutdown_all(state: &Arc<AppState>) {
         .lock()
         .map(|mut releasing| releasing.drain().map(|(_, handle)| handle).collect())
         .unwrap_or_default();
-    for handle in pending {
-        let _ = handle.join();
+    // Bounded: a release waits for the taker, which a Lightning recovery pass can hold for
+    // as long as the crate's closing wallet sync keeps retrying a backend that is down.
+    let give_up = std::time::Instant::now() + SHUTDOWN_RELEASE_WAIT;
+    while pending.iter().any(|handle| !handle.is_finished()) {
+        if std::time::Instant::now() >= give_up {
+            log::warn!("a wallet is still saving; shutting down without waiting for it");
+            return;
+        }
+        std::thread::sleep(OPENING_POLL);
     }
 }
 

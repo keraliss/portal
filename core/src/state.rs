@@ -44,6 +44,13 @@ pub struct MakerRuntime {
     pub thread: Option<JoinHandle<()>>,
     /// The chain route the server was built against, pinned for the same reason a taker's is.
     pub chain_backend: ChainBackendConfig,
+    /// The last call to the router's Lightning node failed. The crate keeps a backend whose
+    /// node stopped answering, or never accepted its API key, so a connected backend proves
+    /// nothing; the status poll reads this rather than calling the node itself.
+    pub node_unreachable: AtomicBool,
+    /// Channels this router asked to close. Mid-shutdown, LDK reports a channel as not ready and
+    /// the crate maps that to Pending, so without this a close reads as a channel still opening.
+    pub closing_channels: Mutex<HashSet<String>>,
 }
 
 /// One persisted maker registration plus its optional process-local runtime.
@@ -238,37 +245,56 @@ impl AppState {
             checked.extend(unseen);
         };
         let swap_running = swap_at_start || takers.iter().any(|taker| taker.swap_running());
+        let (running_routers, lightning_routers) = self.running_routers();
         QuitBlockers {
             swap_running,
             recovery_running: recovery_running
                 || takers.iter().any(|t| t.ln_recovery.load(Ordering::Acquire)),
-            running_routers: self.running_routers(),
+            running_routers,
+            lightning_routers,
         }
     }
 
     /// Keyed on phase, not on `runtime` being present: a server thread that exits on its own
     /// sets Stopped or Failed but leaves its runtime in place, and quitting would then warn
-    /// about a maker that finished long ago.
-    fn running_routers(&self) -> Vec<String> {
-        self.makers
-            .lock()
-            .map(|makers| {
-                makers
-                    .values()
-                    .filter(|entry| {
-                        matches!(
-                            entry.phase,
-                            MakerPhase::Restoring
-                                | MakerPhase::Initializing
-                                | MakerPhase::Starting
-                                | MakerPhase::Running
-                                | MakerPhase::Stopping
-                        )
-                    })
-                    .map(|entry| entry.settings.router_id.clone())
-                    .collect()
+    /// about a maker that finished long ago. The second list is the subset with Lightning
+    /// swaps in flight.
+    fn running_routers(&self) -> (Vec<String>, Vec<String>) {
+        let Ok(makers) = self.makers.lock() else {
+            return Default::default();
+        };
+        let running: Vec<&MakerHandle> = makers
+            .values()
+            .filter(|entry| {
+                matches!(
+                    entry.phase,
+                    MakerPhase::Restoring
+                        | MakerPhase::Initializing
+                        | MakerPhase::Starting
+                        | MakerPhase::Running
+                        | MakerPhase::Stopping
+                )
             })
-            .unwrap_or_default()
+            .collect();
+        let lightning = running
+            .iter()
+            .filter(|entry| {
+                entry.runtime.as_ref().is_some_and(|runtime| {
+                    // Poisoned reads as in flight: unknown must not drop the warning.
+                    runtime
+                        .server
+                        .ln_swaps
+                        .lock()
+                        .map_or(true, |swaps| !swaps.is_empty())
+                })
+            })
+            .map(|entry| entry.settings.router_id.clone())
+            .collect();
+        let running = running
+            .iter()
+            .map(|entry| entry.settings.router_id.clone())
+            .collect();
+        (running, lightning)
     }
 
     /// `running_work` without waiting, for a caller holding gates others are queued on: a wallet
@@ -282,7 +308,7 @@ impl AppState {
                     .try_read()
                     .is_ok_and(|w| w.list_live_contract_spend_info().is_empty())
         });
-        wallets_idle && self.running_routers().is_empty()
+        wallets_idle && self.running_routers().0.is_empty()
     }
 
     /// Stops new wallet opens and router starts ahead of a restart, unless a wallet is already

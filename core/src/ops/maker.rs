@@ -447,7 +447,7 @@ pub async fn init_maker(
     let phrase_unsaved = !crate::ops::taker_wallet::phrase_gate_open(server.wallet.clone()).await;
     if let Err(error) = maker_settings::save(&settings) {
         server.watch_service.shutdown();
-        drop(server);
+        drop_server(server).await;
         abort(&error)?;
         return Err(error);
     }
@@ -455,7 +455,7 @@ pub async fn init_maker(
     // a watch service as a side effect. Creation is registration-only here, so
     // stop that temporary service and reconstruct a fresh runtime on start.
     server.watch_service.shutdown();
-    drop(server);
+    drop_server(server).await;
 
     let network_port = settings.network_port;
     let mut makers = state.makers.lock()?;
@@ -758,7 +758,7 @@ pub async fn start_maker(
         insert_saved_registration(state, persisted_settings.clone())?;
     }
 
-    {
+    let previous = {
         let mut makers = try_lock_makers(&state.makers)?;
         if state.router_gate.load(Ordering::Acquire) != GATE_OPEN {
             return Err(AppError::new(
@@ -786,8 +786,9 @@ pub async fn start_maker(
         entry.phase = MakerPhase::Initializing;
         // A MakerServer owns one-shot watcher/thread-pool services. Never reuse
         // it after a stop or failed run.
-        entry.runtime = None;
-    }
+        entry.runtime.take()
+    };
+    drop_server(previous).await;
     emit_phase(state, &router_id, MakerPhase::Initializing);
 
     let settings = {
@@ -974,6 +975,8 @@ pub async fn start_maker(
         server,
         thread: None,
         chain_backend: chain_backend::load(session),
+        node_unreachable: Default::default(),
+        closing_channels: Default::default(),
     });
 
     entry.generation = entry.generation.wrapping_add(1);
@@ -1023,8 +1026,11 @@ pub async fn start_maker(
             entry.phase = MakerPhase::Failed {
                 message: error.to_string(),
             };
-            entry.runtime = None;
+            // Not `drop_server`: this lock's guard would be held across its await. Nothing
+            // reopens this router's wallet until a new start, which a failed one precedes.
+            let previous = entry.runtime.take();
             drop(makers);
+            std::thread::spawn(move || drop((previous, server)));
             emit_phase(
                 state,
                 &router_id,
@@ -1147,6 +1153,13 @@ fn watch_startup(state: &Arc<AppState>, router_id: &str, generation: u64, server
     }
 }
 
+/// A router's Lightning backend owns a tokio runtime, and dropping one on an async worker
+/// panics, poisoning whatever lock is held. Awaited, so the wallet is released before any
+/// later open.
+async fn drop_server<T: Send + 'static>(value: T) {
+    let _ = tokio::task::spawn_blocking(move || drop(value)).await;
+}
+
 pub async fn stop_maker(state: &Arc<AppState>, router_id: String) -> Result<(), AppError> {
     let thread = {
         let mut makers = try_lock_makers(&state.makers)?;
@@ -1169,11 +1182,6 @@ pub async fn stop_maker(state: &Arc<AppState>, router_id: String) -> Result<(), 
             .runtime
             .as_mut()
             .ok_or_else(AppError::maker_not_initialized)?;
-        let swaps = runtime.server.ln_swaps.lock()?;
-        // A disconnected router has no watchdog. Allow a restart to repair it.
-        if runtime.server.lightning.is_some() && !swaps.is_empty() {
-            return Err(AppError::new(ErrorCode::RouterBusy, format!("Cannot stop this router. Lightning swaps still being monitored: {}. Keep it running until they settle.", swaps.len())));
-        }
         entry.phase = MakerPhase::Stopping;
         runtime.server.shutdown.store(true, Ordering::Relaxed);
         runtime.thread.take()
@@ -1187,8 +1195,14 @@ pub async fn stop_maker(state: &Arc<AppState>, router_id: String) -> Result<(), 
     } else {
         Ok(())
     };
+    let previous = state
+        .makers
+        .lock()?
+        .get_mut(&router_id)
+        .and_then(|entry| entry.runtime.take());
+    // Before the phase leaves Stopping, so a start cannot open the wallet the old server holds.
+    drop_server(previous).await;
     if let Some(entry) = state.makers.lock()?.get_mut(&router_id) {
-        entry.runtime = None;
         entry.phase = if join_result.is_ok() {
             MakerPhase::Stopped
         } else {
@@ -1254,21 +1268,26 @@ pub fn get_maker_status(
         ))
         .ok()
     });
-    let lightning_warning = if let Some(runtime) = entry
-        .runtime
-        .as_ref()
-        .filter(|r| r.server.lightning.is_none())
-    {
-        let count = runtime.server.ln_swaps.lock()?.len();
-        if count > 0 {
-            Some(format!("Lightning disconnected. Unmonitored Lightning swaps: {count}. Reconnect the node and restart the router immediately."))
-        } else if entry.settings.ldk_server_url.is_some() {
-            Some("Lightning configured but disconnected. Check the node settings and restart this router.".into())
-        } else {
-            None
+    let lightning_warning = match entry.runtime.as_ref() {
+        Some(runtime) if runtime.server.lightning.is_none() => {
+            let count = runtime.server.ln_swaps.lock()?.len();
+            if count > 0 {
+                Some(format!("Lightning disconnected. Unmonitored Lightning swaps: {count}. Reconnect the node and restart the router immediately."))
+            } else if entry.settings.ldk_server_url.is_some() {
+                Some("Lightning configured but disconnected. Check the node settings and restart this router.".into())
+            } else {
+                None
+            }
         }
-    } else {
-        None
+        Some(runtime) if runtime.node_unreachable.load(Ordering::Relaxed) => {
+            let count = runtime.server.ln_swaps.lock()?.len();
+            if count > 0 {
+                Some(format!("The Lightning node is not answering. Unwatched Lightning swaps: {count}. Check that the node is running and that this router's node address and API key are right. You can stop the router to fix its settings."))
+            } else {
+                Some("The Lightning node is not answering. Check that the node is running and that this router's node address and API key are right.".into())
+            }
+        }
+        _ => None,
     };
     Ok(MakerStatusDto {
         router_id,

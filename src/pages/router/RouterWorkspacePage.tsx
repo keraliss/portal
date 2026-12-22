@@ -45,6 +45,7 @@ import {
 import { chosenFeeRate, type FeeChoice, useFeeEstimate } from "../../lib/fee-rate";
 import { BackupForm } from "../wallet/WalletBackupCard";
 import { AddressList } from "../../components/app/AddressList";
+import { RouterUnresolvedPayments } from "../../components/app/UnresolvedPayments";
 import { ShowRecoveryPhrase, useRecheckRecoveryPhrase } from "../../components/app/RecoveryPhrase";
 import { isAppError } from "../../api/types";
 import type {
@@ -1721,6 +1722,7 @@ export function RouterWorkspacePage() {
         {status.lightningWarning && (
           <Notice tone="warning" className="mt-4">{status.lightningWarning}</Notice>
         )}
+        <RouterUnresolvedPayments routerId={id} />
         {phase === "starting" && status.hasBond && (
           // The bond was broadcast during setup; until it confirms the router runs but no
           // wallet can find it, and nothing else signals that.

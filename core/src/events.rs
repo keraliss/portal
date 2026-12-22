@@ -30,6 +30,7 @@ pub enum AppEvent {
     SwapFailed(AppError),
     SwapRecovering(RecoveryHandoff),
     LnSwapFinished(String),
+    LnSwapSettling(String),
     LnSwapFailed(AppError),
     UpdateProgress(UpdateProgress),
 }
@@ -44,6 +45,7 @@ impl AppEvent {
             Self::SwapFailed(_) => "swap://failed",
             Self::SwapRecovering(_) => "swap://recovering",
             Self::LnSwapFinished(_) => "ln-swap://finished",
+            Self::LnSwapSettling(_) => "ln-swap://settling",
             Self::LnSwapFailed(_) => "ln-swap://failed",
             Self::UpdateProgress(_) => "update://progress",
         }
@@ -58,7 +60,9 @@ impl AppEvent {
             Self::SwapFinished(swap_id) => serde_json::to_value(swap_id),
             Self::SwapFailed(error) => serde_json::to_value(error),
             Self::SwapRecovering(handoff) => serde_json::to_value(handoff),
-            Self::LnSwapFinished(swap_id) => serde_json::to_value(swap_id),
+            Self::LnSwapFinished(swap_id) | Self::LnSwapSettling(swap_id) => {
+                serde_json::to_value(swap_id)
+            }
             Self::LnSwapFailed(error) => serde_json::to_value(error),
             Self::UpdateProgress(progress) => serde_json::to_value(progress),
         };

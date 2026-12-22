@@ -78,6 +78,12 @@ function RequireWallet() {
         void refreshWalletCache();
         useToastStore.getState().push("success", "Routed Lightning swap complete.");
       }),
+      subscribe<string>("ln-swap://settling", () => {
+        void refreshWalletCache();
+        useToastStore
+          .getState()
+          .push("success", "Routed Lightning swap went through. Its claim is waiting for 1 confirmation.");
+      }),
       subscribe<AppError>("ln-swap://failed", (err) => {
         void refreshWalletCache();
         const toast = useToastStore.getState();
