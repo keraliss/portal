@@ -292,7 +292,15 @@ async fn open_taker(
         let app = state.clone();
         let wallet = instance.clone();
         tokio::task::spawn_blocking(move || {
-            super::taker_lightning::reconcile(&app, &wallet, &outcomes, records.as_deref())
+            let _log = crate::logging::wallet_scope(wallet.data_dir.clone());
+            // No swap can start before this returns, so every saved report predates the records.
+            super::taker_lightning::reconcile(
+                &app,
+                &wallet,
+                &outcomes,
+                records.as_deref(),
+                u64::MAX,
+            )
         })
         .await
         .map_err(AppError::internal)?

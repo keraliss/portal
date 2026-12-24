@@ -379,9 +379,18 @@ export function LightningRoutedSwap() {
     try {
       await syncOfferbook();
       // A sync skips offers under 30 minutes old, and Lightning limits move with every payment.
+      // One at a time: the crate answers polls in turn and refuses more than a few queued.
       const book = await getOffers();
-      await Promise.allSettled(book.good.map((r) => pollRouter(r.address)));
+      let stale = 0;
+      for (const router of book.good) {
+        await pollRouter(router.address).catch(() => {
+          stale += 1;
+        });
+      }
       await loadOffers();
+      if (stale > 0) {
+        pushToast("warning", `${stale} ${stale === 1 ? "router" : "routers"} did not answer; showing their last offer.`);
+      }
     } catch (e) {
       pushFailure(e, "Could not refresh offers.");
     } finally {
@@ -794,7 +803,7 @@ export function LightningRoutedSwap() {
             </div>
 
             <div className="flex flex-col gap-2">
-              <div className="grid grid-cols-[1fr_auto] items-end gap-3">
+              <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[1fr_auto]">
                 <TextField
                   label="Swap amount before mining fees"
                   inputMode="decimal"

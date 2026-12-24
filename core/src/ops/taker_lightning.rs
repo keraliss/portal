@@ -3,9 +3,9 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
-    sync::{atomic::Ordering, Arc},
+    sync::{atomic::Ordering, Arc, Mutex},
     time::Duration,
 };
 
@@ -61,6 +61,21 @@ fn observe_log_line(progress: &mut LightningSwapProgressDto, line: &str) {
             }
             advance_phase(progress, LightningSwapPhaseDto::Claiming);
         }
+        return;
+    }
+    // A fee-bumped replacement of the claim, or the one that confirmed, is logged by the
+    // crate's own recovery pass inside the swap.
+    let claim = progress
+        .swap_id
+        .as_deref()
+        .and_then(|id| line.strip_prefix(id)?.strip_prefix("-out: "))
+        .and_then(|rest| {
+            rest.strip_prefix("recovery spend broadcast in ")
+                .or_else(|| rest.strip_prefix("recovered via our claim "))
+        })
+        .and_then(|rest| rest.split_whitespace().next()?.parse::<Txid>().ok());
+    if let Some(txid) = claim {
+        progress.claim_txid = Some(txid.to_string());
     }
 }
 
@@ -174,11 +189,15 @@ pub async fn start_lightning_routed_swap(
             let Some(progress) = guard.as_mut() else {
                 return;
             };
-            let had_id = progress.swap_id.is_some();
+            let before = (progress.swap_id.clone(), progress.claim_txid.clone());
             observe_log_line(progress, line);
-            // Saved as soon as hop 1 is funded, so a crash before the swap returns still
-            // leaves a report for recovery to settle. Never logs: this runs inside the logger.
-            if let (false, Some(swap_id)) = (had_id, progress.swap_id.clone()) {
+            let Some(swap_id) = progress.swap_id.clone() else {
+                return;
+            };
+            // Saved when hop 1 is funded and whenever the claim changes: the crate drops both
+            // records before the swap returns, so a crash in between leaves this report as the
+            // only evidence of the claim. Never logs: this runs inside the logger.
+            if before != (progress.swap_id.clone(), progress.claim_txid.clone()) {
                 let _ = save_lightning_report(
                     &watched_instance.data_dir,
                     &watched_instance.journal_key,
@@ -187,21 +206,38 @@ pub async fn start_lightning_routed_swap(
             }
         });
 
+        // An earlier swap's records can still be open; only ones this swap added are its own.
+        let earlier: Option<HashSet<String>> = taker
+            .list_lightning_swaps()
+            .ok()
+            .map(|rows| rows.into_iter().map(|r| r.swap_id).collect());
         let result = taker.lightning_swap_routed(params);
         drop(watch);
         drop(recovery_watch);
+        let as_of = now_secs();
         let records = taker.list_lightning_swaps();
         let pending = records.as_ref().map_or(true, |r| !r.is_empty());
         if pending {
             schedule_recovery(&swap_state, &swap_instance);
         }
-        let in_record = records
-            .as_ref()
+        let own_id = swap_instance
+            .active_ln_swap
+            .lock()
             .ok()
-            .and_then(|rows| rows.iter().find(|r| r.swap_id.ends_with("-in")).cloned());
+            .and_then(|p| p.as_ref()?.swap_id.clone());
+        let in_record = records.as_ref().ok().and_then(|rows| {
+            rows.iter()
+                .find(|r| {
+                    r.swap_id.ends_with("-in")
+                        && match &own_id {
+                            Some(id) => r.swap_id.starts_with(id.as_str()),
+                            None => earlier.as_ref().is_some_and(|e| !e.contains(&r.swap_id)),
+                        }
+                })
+                .cloned()
+        });
         let funding = in_record.as_ref().and_then(|r| r.funding_outpoint.clone());
         let outcomes = outcomes.take();
-        drop(guard);
         let completed_at = now_secs();
         let duration_seconds = completed_at.saturating_sub(started_at);
         let wallet = swap_instance.data_dir.as_path();
@@ -244,8 +280,9 @@ pub async fn start_lightning_routed_swap(
                     .iter()
                     .filter_map(|s| confirmed_claim(s))
                     .find(|(id, _)| *id == raw.swap_id);
-                let unresolved = pending
-                    || outcomes
+                let unresolved = records.as_ref().map_or(true, |rows| {
+                    rows.iter().any(|r| r.swap_id.starts_with(raw.swap_id.as_str()))
+                }) || outcomes
                         .iter()
                         .any(|s| s.starts_with(&format!("{}-out:", raw.swap_id)));
                 let report = LightningSwapReportDto {
@@ -318,6 +355,18 @@ pub async fn start_lightning_routed_swap(
         };
         drop(progress);
         swap_state.events.publish_for(wallet, event);
+        // The crate's pass at the end of the swap also settles older swaps' records; a refund
+        // it broadcast is only known from these outcomes.
+        reconcile(
+            &swap_state,
+            &swap_instance,
+            &outcomes,
+            records.as_ref().ok().map(Vec::as_slice),
+            as_of,
+        );
+        // Held until here: a recovery pass taking the taker earlier could settle this swap's
+        // report, and the save above would then overwrite it with this thread's older copy.
+        drop(guard);
         crate::ops::taker_wallet::release_if_unused(&swap_state, wallet);
     });
 
@@ -477,6 +526,12 @@ pub(super) fn watch_recovery() -> (crate::logging::ThreadLogGuard, Rc<RefCell<Ve
                 if let Some(rows) = partial_outcomes(&message) {
                     observed.borrow_mut().extend(rows);
                 }
+            } else if let Some((record, txid)) = line.split_once(": recovery spend broadcast in ") {
+                // A pass that broadcasts and then fails a later check returns no row naming
+                // the spend, and it may confirm before the next pass reads it back.
+                observed
+                    .borrow_mut()
+                    .push(format!("{record}: recovery {txid} broadcast, awaiting confirmation"));
             }
         }
     });
@@ -509,29 +564,37 @@ fn confirmed_claim(row: &str) -> Option<(&str, String)> {
 /// Settles pending reports from one recovery pass. `records` is what the wallet still holds
 /// after the pass, or `None` if it could not be read: a report settles as refunded or failed
 /// only once neither of its hops has a record left, since until then recovery may still pay.
-/// Returns whether a report is still pending afterwards.
+/// Returns whether a report is still pending afterwards. `as_of` is when `records` was read:
+/// a report saved since then may belong to a swap those records predate, so its settlement
+/// waits a pass. Its refund and claim txids are taken now: a later pass may not name them.
 pub(super) fn reconcile(
     state: &AppState,
     instance: &TakerInstance,
     outcomes: &[String],
     records: Option<&[LnSwapStatus]>,
+    as_of: u64,
 ) -> bool {
+    // The poll, a manual pass and a finishing swap can each reconcile; each saves the copy it
+    // read, so two at once would overwrite the other's settlement.
+    static RECONCILE: Mutex<()> = Mutex::new(());
+    let _one = RECONCILE.lock().unwrap_or_else(|e| e.into_inner());
     let wallet = &instance.data_dir;
     let key = &instance.journal_key;
     let reports = match lightning_reports(wallet, key) {
         Ok(r) => r,
+        // Unknown counts as unsettled: recovery keeps polling rather than ending on a read
+        // that may succeed next time.
         Err(e) => {
             log::warn!("Cannot read Lightning reports: {}", e.message);
-            return false;
+            return true;
         }
     };
     let mut unsettled = false;
-    // A failed report that carries a claim is one an earlier build marked failed after the
-    // crate had already matched the claim in a pass this one never saw.
-    for mut report in reports.into_values().filter(|r| {
-        r.status == LightningReportStatusDto::Pending
-            || (r.status == LightningReportStatusDto::Failed && !r.claim_txid.is_empty())
-    }) {
+    for mut report in reports
+        .into_values()
+        .filter(|r| r.status == LightningReportStatusDto::Pending)
+    {
+        let fresh = report.completed_at >= as_of;
         let id = report.swap_id.clone();
         let hop = |suffix: &str| {
             records.and_then(|rows| rows.iter().find(|r| r.swap_id == format!("{id}{suffix}")))
@@ -547,29 +610,39 @@ pub(super) fn reconcile(
             }
         }
         let mut changed = before != (report.sent_sats, report.received_sats);
-        for txid in refunds_broadcast(&id, outcomes) {
+        for txid in spends_broadcast(&id, "-in", outcomes) {
             if !report.refund_txids.contains(&txid) {
                 report.refund_txids.push(txid);
                 changed = true;
             }
         }
-        let settled = match settlement(&id, outcomes, records) {
+        // A fee-bumped claim: the crate drops the record when it confirms, so the report must
+        // already name it if a crash then loses that pass's outcome.
+        if let Some(txid) = spends_broadcast(&id, "-out", outcomes).pop() {
+            if txid != report.claim_txid {
+                report.claim_txid = txid;
+                changed = true;
+            }
+        }
+        let settled = match settlement(&id, outcomes, records).filter(|_| !fresh) {
+            None if fresh => None,
+            // A hop 1 record can outlive a confirmed claim: router 1 sweeps it in its own time.
+            None if !report.claim_txid.is_empty() => {
+                match first_confirmed(instance, std::slice::from_ref(&report.claim_txid)) {
+                    Ok(confirmed) => {
+                        confirmed.map(|txid| (LightningReportStatusDto::Finished, txid))
+                    }
+                    Err(e) => {
+                        log::warn!("Cannot check the swap claim: {}", e.message);
+                        None
+                    }
+                }
+            }
             None => None,
             Some(Settlement::Claimed(txid)) => Some((LightningReportStatusDto::Finished, txid)),
-            // The claim is checked first: a pass that settled it earlier, such as the crate's
-            // own one right after the claim, leaves no outcome line for this one to match.
             Some(Settlement::Resolved) => {
-                let claim = (!report.claim_txid.is_empty()).then(|| report.claim_txid.clone());
-                match first_confirmed(instance, claim.as_slice()).and_then(|claimed| match claimed {
-                    Some(txid) => Ok(Some((LightningReportStatusDto::Finished, txid))),
-                    None => first_confirmed(instance, &report.refund_txids).map(|refund| {
-                        Some(match refund {
-                            Some(txid) => (LightningReportStatusDto::Refunded, txid),
-                            None => (LightningReportStatusDto::Failed, String::new()),
-                        })
-                    }),
-                }) {
-                    Ok(settled) => settled,
+                match resolved_status(&report, |txids| first_confirmed(instance, txids)) {
+                    Ok(settled) => Some(settled),
                     // Unknown, not failed: the next pass, or the next unlock, asks again.
                     Err(e) => {
                         log::warn!("Cannot check how the swap settled: {}", e.message);
@@ -578,7 +651,6 @@ pub(super) fn reconcile(
                 }
             }
         };
-        let settled = settled.filter(|(status, _)| *status != report.status);
         if settled.is_none() {
             unsettled |= report.status == LightningReportStatusDto::Pending;
         }
@@ -596,6 +668,8 @@ pub(super) fn reconcile(
         }
         if let Err(e) = save_lightning_report(wallet, key, &report) {
             log::warn!("Cannot save recovered Lightning report: {}", e.message);
+            // Still pending on disk, so recovery must keep running to save it again.
+            unsettled = true;
             continue;
         }
         let Some((status, _)) = settled else {
@@ -652,10 +726,28 @@ fn settlement(id: &str, outcomes: &[String], records: Option<&[LnSwapStatus]>) -
     (!open).then_some(Settlement::Resolved)
 }
 
-/// Hop 1 refund txids a pass broadcast for `id`. A swap-in record resolves as "already
-/// resolved" whoever spent it, and our refund usually confirms a pass after it went out.
-fn refunds_broadcast(id: &str, outcomes: &[String]) -> Vec<String> {
-    let prefix = format!("{id}-in: ");
+/// How a report whose hops are both gone ended, from which of its transactions confirmed.
+/// The claim is checked first: a pass that settled it earlier, such as the crate's own one
+/// right after the claim, leaves no outcome line for a later pass to match.
+fn resolved_status(
+    report: &LightningSwapReportDto,
+    confirmed: impl Fn(&[String]) -> Result<Option<String>, AppError>,
+) -> Result<(LightningReportStatusDto, String), AppError> {
+    let claim = (!report.claim_txid.is_empty()).then(|| report.claim_txid.clone());
+    if let Some(txid) = confirmed(claim.as_slice())? {
+        return Ok((LightningReportStatusDto::Finished, txid));
+    }
+    Ok(match confirmed(&report.refund_txids)? {
+        Some(txid) => (LightningReportStatusDto::Refunded, txid),
+        None => (LightningReportStatusDto::Failed, String::new()),
+    })
+}
+
+/// Txids a pass broadcast for one hop of `id` (`-in`: hop 1 refunds, `-out`: hop 2 claims). A
+/// swap-in record resolves as "already resolved" whoever spent it, and a spend usually
+/// confirms a pass after it went out.
+fn spends_broadcast(id: &str, hop: &str, outcomes: &[String]) -> Vec<String> {
+    let prefix = format!("{id}{hop}: ");
     outcomes
         .iter()
         .filter_map(|s| s.strip_prefix(&prefix))
@@ -761,19 +853,24 @@ fn recovery_pass(
     instance: &TakerInstance,
     taker: &Taker,
 ) -> Result<Vec<String>, AppError> {
+    let (watch, logged) = watch_recovery();
     let rows = match taker.recover_lightning_swaps() {
         Ok(rows) => Some(rows),
         Err(TakerError::General(msg)) => partial_outcomes(&msg),
         Err(_) => None,
-    }
-    .ok_or_else(|| {
+    };
+    drop(watch);
+    let mut seen = logged.take();
+    seen.extend(rows.iter().flatten().cloned());
+    let as_of = now_secs();
+    let remaining = taker.list_lightning_swaps().ok();
+    reconcile(state, instance, &seen, remaining.as_deref(), as_of);
+    let rows = rows.ok_or_else(|| {
         AppError::new(
             ErrorCode::RpcUnreachable,
             "Could not check Lightning swaps. Check the chain connection and keep Portal running.",
         )
     })?;
-    let remaining = taker.list_lightning_swaps().ok();
-    reconcile(state, instance, &rows, remaining.as_deref());
     Ok(rows
         .iter()
         .filter_map(|row| {
@@ -826,6 +923,7 @@ pub(super) fn schedule_recovery(state: &Arc<AppState>, instance: &Arc<TakerInsta
                 continue;
             }
             let _log = crate::logging::wallet_scope(instance.data_dir.clone());
+            let as_of = now_secs();
             let records = {
                 let Ok(guard) = try_lock_taker(&instance.taker) else {
                     continue;
@@ -839,10 +937,10 @@ pub(super) fn schedule_recovery(state: &Arc<AppState>, instance: &Arc<TakerInsta
                 // A broadcast claim is read from the chain without a taker pass, so a settling
                 // swap clears within a poll of confirming rather than at the next due pass.
                 Ok(records) if records.is_empty() => {
-                    !reconcile(&state, &instance, &[], Some(&records))
+                    !reconcile(&state, &instance, &[], Some(&records), as_of)
                 }
                 Ok(records) => {
-                    reconcile(&state, &instance, &[], Some(&records));
+                    reconcile(&state, &instance, &[], Some(&records), as_of);
                     let due = match chain_view(&instance, &records) {
                         Ok((tip, heights)) => {
                             pass_due(&records, tip, &heights, last_pass_tip).then_some(tip)
@@ -879,7 +977,26 @@ pub(super) fn schedule_recovery(state: &Arc<AppState>, instance: &Arc<TakerInsta
             };
             if done {
                 instance.ln_recovery.store(false, Ordering::Release);
-                super::taker_wallet::release_if_unused(&state, &instance.data_dir);
+                // A swap that settled meanwhile saw the flag still set and left its recovery to
+                // this worker. A swap still running schedules its own when it ends.
+                let again = !instance.swap_running()
+                    && (lightning_reports(&instance.data_dir, &instance.journal_key).map_or(
+                        true,
+                        |reports| {
+                            reports
+                                .values()
+                                .any(|r| r.status == LightningReportStatusDto::Pending)
+                        },
+                    ) || try_lock_taker(&instance.taker).map_or(true, |guard| {
+                        guard.as_ref().is_some_and(|taker| {
+                            taker.list_lightning_swaps().map_or(true, |rows| !rows.is_empty())
+                        })
+                    }));
+                if again {
+                    schedule_recovery(&state, &instance);
+                } else {
+                    super::taker_wallet::release_if_unused(&state, &instance.data_dir);
+                }
                 break;
             }
         }
@@ -1017,6 +1134,54 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmed_claim_settles_as_finished_before_refunds_are_checked() {
+        let claim = "11".repeat(32);
+        let refund = "22".repeat(32);
+        let report = |claim_txid: &str, refunds: &[&str]| LightningSwapReportDto {
+            status: LightningReportStatusDto::Pending,
+            swap_id: "ab".repeat(32),
+            first_router: "r1.onion:6102".into(),
+            second_router: "r2.onion:6102".into(),
+            sent_sats: 51_000,
+            received_sats: 50_000,
+            first_fee_sats: 500,
+            second_fee_sats: 500,
+            funding_outpoint: "0000:0".into(),
+            claim_txid: claim_txid.into(),
+            refund_txids: refunds.iter().map(|t| t.to_string()).collect(),
+            min_confirmations: 1,
+            duration_seconds: 12,
+            completed_at: 1_700_000_000,
+        };
+        let status = |r: &LightningSwapReportDto, confirmed: Vec<String>| {
+            resolved_status(r, |txids: &[String]| {
+                Ok(txids.iter().find(|t| confirmed.contains(t)).cloned())
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            status(&report(&claim, &[&refund]), vec![claim.clone()]),
+            (LightningReportStatusDto::Finished, claim.clone())
+        );
+        assert_eq!(
+            status(&report(&claim, &[&refund]), vec![refund.clone()]),
+            (LightningReportStatusDto::Refunded, refund.clone())
+        );
+        assert_eq!(
+            status(&report("", &[&refund]), vec![claim.clone(), refund.clone()]),
+            (LightningReportStatusDto::Refunded, refund.clone())
+        );
+        assert_eq!(
+            status(&report(&claim, &[]), Vec::new()),
+            (LightningReportStatusDto::Failed, String::new())
+        );
+        let down = |_: &[String]| -> Result<Option<String>, AppError> {
+            Err(AppError::new(ErrorCode::RpcUnreachable, "down"))
+        };
+        assert!(resolved_status(&report(&claim, &[]), down).is_err());
+    }
+
+    #[test]
     fn refunds_are_remembered_from_every_pass() {
         let id = "ab".repeat(32);
         let first = "12".repeat(32);
@@ -1029,7 +1194,13 @@ mod tests {
             format!("{id}-out: recovered via our claim {first}"),
             format!("{}-in: recovered via {first}", "cd".repeat(32)),
         ];
-        assert_eq!(refunds_broadcast(&id, &rows), vec![first, second]);
+        assert_eq!(spends_broadcast(&id, "-in", &rows), vec![first.clone(), second]);
+        let bumped = "56".repeat(32);
+        let claims = vec![
+            format!("{id}-out: recovery {bumped} broadcast, awaiting confirmation"),
+            format!("{id}-out: recovered via our claim {first}"),
+        ];
+        assert_eq!(spends_broadcast(&id, "-out", &claims), vec![bumped]);
     }
 
     #[test]
@@ -1090,6 +1261,17 @@ mod tests {
             p.claim_txid.as_deref(),
             Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
         );
+
+        let bumped = "cc".repeat(32);
+        observe_log_line(&mut p, &format!("deadbeef-out: recovery spend broadcast in {bumped}"));
+        assert_eq!(p.claim_txid.as_deref(), Some(bumped.as_str()));
+        // Another swap's lines, and hop 1 refunds, are not this swap's claim.
+        observe_log_line(&mut p, &format!("feedface-out: recovered via our claim {}", "dd".repeat(32)));
+        observe_log_line(&mut p, &format!("deadbeef-in: recovery spend broadcast in {}", "ee".repeat(32)));
+        assert_eq!(p.claim_txid.as_deref(), Some(bumped.as_str()));
+        let confirmed = "ff".repeat(32);
+        observe_log_line(&mut p, &format!("deadbeef-out: recovered via our claim {confirmed}"));
+        assert_eq!(p.claim_txid.as_deref(), Some(confirmed.as_str()));
     }
 
     #[test]

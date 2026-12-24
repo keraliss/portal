@@ -121,9 +121,10 @@ function satsToUnitString(sats: number, unit: Unit, btcPriceUsd: number | null):
 }
 
 function unitStringToSats(input: string, unit: Unit, btcPriceUsd: number | null): number {
+  // Grouped sats ("10,000") are valid, and a fractional sat is a typo, not a rounding.
+  if (unit === "sats") return parsePositiveSats(input) ?? 0;
   const n = Number(input);
   if (!Number.isFinite(n) || n <= 0) return 0;
-  if (unit === "sats") return Math.round(n);
   if (unit === "btc") return Math.round(n * SATS_PER_BTC);
   if (!btcPriceUsd) return 0;
   return Math.round((n / btcPriceUsd) * SATS_PER_BTC);
