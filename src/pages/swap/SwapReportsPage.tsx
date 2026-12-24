@@ -175,7 +175,7 @@ export function SwapReportsPage() {
               <span>Swap ID</span>
               <span>When</span>
               <span>Duration</span>
-              <span>Amount</span>
+              <span>Amount sent</span>
               <span>Routers</span>
               <span>Fee</span>
             </div>

@@ -38,7 +38,7 @@ export function useLightningInvoice() {
   const expiresIn = decoded ? decoded.expiresAt - now : 0;
   const error = typeof result === "string" ? result
     : !decoded ? null
-    : decoded.network !== (network === "testnet4" ? "testnet" : network) ? `Invoice network is ${decoded.network}. Check your connection.`
+    : decoded.network !== (network === "testnet4" ? "testnet" : network) ? `This invoice is for ${decoded.network}, but Portal is on a different network.`
     : expiresIn <= 0 ? "This invoice has expired."
     : decoded.amountMsat === 0 || (decoded.amountMsat !== null && !Number.isSafeInteger(decoded.amountMsat))
       ? "Unsupported invoice amount."
@@ -60,7 +60,7 @@ export function LightningInvoiceField({ invoice, disabled }: {
   const { text, change, decoded, error, expiresIn } = invoice;
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      <label htmlFor="ln-invoice" className="text-[12.5px] font-medium text-muted">BOLT11 invoice</label>
+      <label htmlFor="ln-invoice" className="text-[12.5px] font-medium text-muted">Lightning invoice</label>
       <textarea
         id="ln-invoice"
         rows={5}

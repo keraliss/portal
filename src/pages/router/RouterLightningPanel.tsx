@@ -43,7 +43,7 @@ function ChannelState({ channel }: { channel: RouterChannel }) {
   if (channel.state === "closed") return <StatusChip tone="subtle">Closed</StatusChip>;
   if (channel.state === "closing") return <StatusChip tone="warning">Closing</StatusChip>;
   if (channel.state === "open_failed") return <StatusChip tone="danger">Failed</StatusChip>;
-  const conf = channel.confirmations !== null ? ` · ${channel.confirmations} conf` : "";
+  const conf = channel.confirmations !== null ? ` · ${channel.confirmations} ${channel.confirmations === 1 ? "confirmation" : "confirmations"}` : "";
   return <StatusChip tone="warning">Pending{conf}</StatusChip>;
 }
 
@@ -141,7 +141,7 @@ function ChannelCard({
                 <div
                   className="h-full bg-warning/65 transition-[width] duration-300"
                   style={{ width: `${lockedPct}%` }}
-                  title={`${formatNumber(locked)} sats locked in-flight or reserve`}
+                  title={`${formatNumber(locked)} sats reserved (pending swap or channel reserve)`}
                 />
               )}
             </>
@@ -152,14 +152,14 @@ function ChannelCard({
             {pending
               ? "Waiting for confirmations"
               : channel.state === "closing"
-                ? "Closing: funds return once in-flight payments clear and the close confirms"
+                ? "Closing. Funds return to the Lightning node wallet once pending payments finish and the close confirms."
                 : `${sendPct}% spendable`}
           </span>
           <span>{channel.isOutbound ? "Opened by you" : "Opened by peer"}</span>
         </div>
         {!pending && locked > 0 && (
           <p className="mt-1 font-mono text-[10.5px] text-warning">
-            {formatNumber(locked)} sats locked (in-flight swap or channel reserve)
+            {formatNumber(locked)} sats reserved (pending swap or channel reserve)
           </p>
         )}
       </div>
@@ -200,7 +200,7 @@ function PeerPicker({ value, onPick }: { value: string; onPick: (uri: string) =>
         className="flex h-10 items-center justify-between gap-3 rounded-control border border-line bg-surface-raised px-3 text-left text-[13px] outline-none focus-visible:shadow-ring"
       >
         <span className={selected ? "text-foreground" : "text-subtle"}>
-          {selected?.alias ?? "Pick a well-known node, or paste one below"}
+          {selected?.alias ?? "Choose a known node, or paste an address"}
         </span>
         <ChevronDown
           size={15}
@@ -256,7 +256,7 @@ function OpenChannelModal({
   const amount = parsePositiveSats(amountInput) ?? 0;
   const push = parsePositiveSats(pushInput) ?? 0;
   const trimmed = peer.trim();
-  const peerError = trimmed && !PEER_URI.test(trimmed) ? "Enter pubkey@host:port." : undefined;
+  const peerError = trimmed && !PEER_URI.test(trimmed) ? "Enter the peer as pubkey@host:port, for example 02ab…@192.0.2.1:9735." : undefined;
   const pushError =
     pushInput.trim() && pushInput.trim() !== "0" && !push ? "Enter a whole number of sats." :
     push > 0 && amount > 0 && push >= amount ? "Push amount must be less than the channel amount." : undefined;
@@ -289,12 +289,12 @@ function OpenChannelModal({
       <div className="flex flex-col gap-4">
         <PeerPicker value={peer} onPick={setPeer} />
         <TextField
-          label="Node URI"
+          label="Peer address"
           placeholder="02…@host:9735"
           value={peer}
           onChange={(e) => setPeer(e.target.value)}
           error={peerError}
-          hint="Paste pubkey@host:port of any Lightning node"
+          hint="Paste the peer as pubkey@host:port"
         />
         <TextField
           label="Amount (sats)"
@@ -302,12 +302,12 @@ function OpenChannelModal({
           placeholder="0"
           value={amountInput}
           onChange={(e) => setAmountInput(e.target.value)}
-          hint={`Node wallet: ${formatNumber(nodeWallet)} sats available`}
+          hint={`Lightning node wallet: ${formatNumber(nodeWallet)} sats available`}
         />
         {shortage > 0 && (
           <Notice tone="warning">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>Node wallet needs {formatNumber(shortage)} more sats.</span>
+              <span>The Lightning node wallet needs {formatNumber(shortage)} more sats.</span>
               <Button size="sm" variant="secondary" onClick={() => onFund(shortage)}>
                 Fund from router wallet
               </Button>
@@ -329,8 +329,8 @@ function OpenChannelModal({
           </div>
           <p className="text-[11.5px] text-subtle">
             {visibility === "public"
-              ? "Announced to the Lightning gossip graph for public routing."
-              : "Unannounced channel — works for swaps without broadcasting to the gossip graph."}
+              ? "Public: announced to the Lightning network so others can route through it."
+              : "Private: not announced to the network. Still works for swaps."}
           </p>
         </div>
         <Disclosure label="Advanced options">
@@ -341,7 +341,7 @@ function OpenChannelModal({
             value={pushInput}
             onChange={(e) => setPushInput(e.target.value)}
             error={pushError}
-            hint="Gives sats to the peer on open for immediate inbound capacity. Cannot be undone."
+            hint="Sends this many sats to the peer when the channel opens, so you can receive right away. This cannot be undone."
           />
         </Disclosure>
         <div className="flex justify-end gap-2 border-t border-line pt-4">
@@ -374,7 +374,7 @@ function NodeAddressModal({
     try {
       setAddress(await getRouterNodeAddress(routerId));
     } catch (e) {
-      setError((e as { message?: string })?.message ?? "Could not generate a node deposit address.");
+      setError((e as { message?: string })?.message ?? "Could not create a Lightning node deposit address.");
     } finally {
       setLoading(false);
     }
@@ -385,10 +385,10 @@ function NodeAddressModal({
   }, [fetchAddress]);
 
   return (
-    <Modal title="Deposit to node wallet" onClose={onClose}>
+    <Modal title="Deposit to Lightning node wallet" onClose={onClose}>
       <div className="flex flex-col gap-4">
         <p className="text-[12.5px] leading-5 text-muted">
-          Send on-chain BTC here to fund this router&apos;s Lightning node wallet directly.
+          Send on-chain bitcoin to this address to add funds to this router&apos;s Lightning node wallet.
         </p>
         {error ? (
           <Notice tone="warning">
@@ -452,8 +452,8 @@ function CloseChannelModal({
       pushToast(
         "success",
         kind === "force"
-          ? "Force close broadcast. Funds land in the node wallet after the channel delay."
-          : "Channel closing. Funds land in the node wallet once confirmed.",
+          ? "Force close broadcast. Funds go to the Lightning node wallet after the channel delay."
+          : "Channel closing. Funds go to the Lightning node wallet once the close confirms.",
       );
       onClosed();
       onClose();
@@ -495,11 +495,11 @@ function CloseChannelModal({
         </div>
         {kind === "force" ? (
           <Notice tone="warning">
-            Your balance stays locked for the channel&apos;s delay (often about two weeks) and fees are higher.
+            Your balance is locked until the channel&apos;s delay ends (often about two weeks), and fees are higher.
           </Notice>
         ) : (
           <p className="text-[12px] text-subtle">
-            Funds land in the node wallet once confirmed. Use &ldquo;Move to router wallet&rdquo; to sweep them back.
+            After the close confirms, the funds go to the Lightning node wallet. Use &ldquo;Move to router wallet&rdquo; to send them back.
           </p>
         )}
         <div className="flex justify-end gap-2 border-t border-line pt-4">
@@ -556,20 +556,20 @@ function NodeFundsModal({
     try {
       if (direction === "fund") {
         await fundRouterNode(routerId, amount, feeRate);
-        pushToast("success", `Sent ${formatNumber(amount)} sats to the node wallet.`);
+        pushToast("success", `Sent ${formatNumber(amount)} sats to the Lightning node wallet.`);
       } else {
         await sweepRouterNode(routerId, sweepAll ? null : amount, Math.max(1, Math.round(feeRate)));
         pushToast(
           "success",
           sweepAll
-            ? "Sweeping all spendable funds to the router wallet."
+            ? "Moving all spendable funds to the router wallet."
             : `Sent ${formatNumber(amount)} sats to the router wallet.`,
         );
       }
       onDone();
       onClose();
     } catch (e) {
-      pushFailure(e, direction === "fund" ? "Could not fund node wallet." : "Could not sweep node wallet.");
+      pushFailure(e, direction === "fund" ? "Could not send funds to the Lightning node wallet." : "Could not move funds to the router wallet.");
     } finally {
       setSubmitting(false);
     }
@@ -577,7 +577,7 @@ function NodeFundsModal({
 
   return (
     <Modal
-      title={direction === "fund" ? "Fund from router wallet" : "Move to router wallet"}
+      title={direction === "fund" ? "Move from router wallet to Lightning node" : "Move to router wallet"}
       onClose={submitting ? () => {} : onClose}
     >
       <div className="flex flex-col gap-4">
@@ -592,7 +592,7 @@ function NodeFundsModal({
             hint={
               direction === "fund"
                 ? "Sends on-chain from this router's wallet to its Lightning node wallet."
-                : `Node wallet: ${formatNumber(nodeWallet)} sats spendable`
+                : `Lightning node wallet: ${formatNumber(nodeWallet)} sats spendable`
             }
           />
           {direction === "sweep" && (
@@ -601,7 +601,7 @@ function NodeFundsModal({
               onClick={() => setSweepAll((v) => !v)}
               className="w-fit font-mono text-[11px] text-primary hover:underline"
             >
-              {sweepAll ? "Enter specific amount" : "Max (send all spendable)"}
+              {sweepAll ? "Enter specific amount" : "Use max (all spendable)"}
             </button>
           )}
         </div>
@@ -619,7 +619,7 @@ function NodeFundsModal({
             Cancel
           </Button>
           <Button disabled={!valid} loading={submitting} onClick={() => void submit()}>
-            {direction === "fund" ? "Send to node" : "Move to router wallet"}
+            {direction === "fund" ? "Send to Lightning node" : "Move to router wallet"}
           </Button>
         </div>
       </div>
@@ -630,10 +630,13 @@ function NodeFundsModal({
 export function RouterLightningPanel({
   routerId,
   running,
+  warning,
   onOpenSettings,
 }: {
   routerId: string;
   running: boolean;
+  /** The router's own Lightning warning; it replaces this panel's error so a down node reads once. */
+  warning?: string;
   onOpenSettings: () => void;
 }) {
   const [data, setData] = useState<RouterLightning | null>(null);
@@ -691,8 +694,8 @@ export function RouterLightningPanel({
     try {
       const examined = await recoverRouterLightningSwaps(routerId);
       pushToast("success", examined === 0
-        ? "No idle Lightning swaps to check."
-        : `Recovery checked ${examined} Lightning ${examined === 1 ? "swap" : "swaps"}. Check the remaining records below.`);
+        ? "No stuck Lightning swaps to recover."
+        : `Checked ${examined} Lightning ${examined === 1 ? "swap" : "swaps"}. Any still in progress are listed below.`);
     } catch (e) {
       pushFailure(e, "Could not run Lightning recovery.");
     } finally {
@@ -715,19 +718,24 @@ export function RouterLightningPanel({
     [channels, filter],
   );
 
+  // The page hides its own copy of `warning` on this tab, so every state here must show it.
+  const warningNotice = warning && <Notice tone="warning">{warning}</Notice>;
+
   if (!running) {
     return (
-      <Notice tone="primary">
-        Start the router to reach its Lightning node.
-      </Notice>
+      <div className="flex flex-col gap-3">
+        {warningNotice}
+        <Notice tone="primary">Start the router to reach its Lightning node.</Notice>
+      </div>
     );
   }
 
   if (loading && !data) {
     return (
-      <Card className="border-line-strong p-6 text-[13px] text-muted">
-        Loading Lightning node status…
-      </Card>
+      <div className="flex flex-col gap-3">
+        {warningNotice}
+        <Card className="border-line-strong p-6 text-[13px] text-muted">Loading Lightning node status…</Card>
+      </div>
     );
   }
 
@@ -735,7 +743,7 @@ export function RouterLightningPanel({
     return (
       <Notice tone="warning">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <span>{error}</span>
+          <span>{warning ?? error}</span>
           <Button size="sm" variant="secondary" onClick={() => void load()}>
             Retry
           </Button>
@@ -746,27 +754,30 @@ export function RouterLightningPanel({
 
   if (!data || !data.configured) {
     return (
-      <Card className="flex flex-col gap-4 border-line-strong p-6">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-[32px] w-[32px] items-center justify-center rounded-full border border-primary/40 bg-primary/[0.08] text-primary">
-            <Zap size={16} strokeWidth={2} />
-          </span>
-          <div>
-            <h2 className="font-header text-[16px] font-bold text-foreground">Lightning</h2>
-            <p className="text-[12.5px] text-muted">
-              Serve Lightning swaps directly from this router&apos;s channels.
-            </p>
+      <div className="flex flex-col gap-3">
+        {warningNotice}
+        <Card className="flex flex-col gap-4 border-line-strong p-6">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-[32px] w-[32px] items-center justify-center rounded-full border border-primary/40 bg-primary/[0.08] text-primary">
+              <Zap size={16} strokeWidth={2} />
+            </span>
+            <div>
+              <h2 className="font-header text-[16px] font-bold text-foreground">Lightning</h2>
+              <p className="text-[12.5px] text-muted">
+                Serve Lightning swaps directly from this router&apos;s channels.
+              </p>
+            </div>
           </div>
-        </div>
-        <p className="text-[12.5px] leading-5 text-subtle">
-          Point this router at your running Lightning node in Settings → Lightning node, then restart the router.
-        </p>
-        <div>
-          <Button size="sm" onClick={onOpenSettings}>
-            Configure Lightning node
-          </Button>
-        </div>
-      </Card>
+          <p className="text-[12.5px] leading-5 text-subtle">
+            Point this router at your running Lightning node in Settings → Lightning node, then restart the router.
+          </p>
+          <div>
+            <Button size="sm" onClick={onOpenSettings}>
+              Configure Lightning node
+            </Button>
+          </div>
+        </Card>
+      </div>
     );
   }
 
@@ -775,10 +786,11 @@ export function RouterLightningPanel({
       <Notice tone="warning">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span>
-            This router could not reach its Lightning node. Check the server address and key paths in Settings and the router logs, then restart the router.
+            {warning ??
+              "This router cannot reach its Lightning node. Make sure the node is running, check its address and key files in Settings → Lightning node, then restart the router."}
           </span>
           <Button size="sm" variant="secondary" onClick={onOpenSettings}>
-            Open Settings
+            Open settings
           </Button>
         </div>
       </Notice>
@@ -796,10 +808,10 @@ export function RouterLightningPanel({
 
   return (
     <div className="flex flex-col gap-5">
-      {error && (
+      {(warning || error) && (
         <Notice tone="warning">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <span>Showing last known state — {error}</span>
+            <span>{warning ? (error ? `${warning} Showing last known state.` : warning) : `Showing last known state — ${error}`}</span>
             <Button size="sm" variant="secondary" onClick={() => void load()}>
               Retry
             </Button>
@@ -820,14 +832,14 @@ export function RouterLightningPanel({
               <BalanceAmount sats={totalBalance} size="hero" />
             </strong>
             <p className="mt-2 text-[12px] text-muted">
-              Node wallet + {channels.length} {channels.length === 1 ? "channel" : "channels"}
+              Lightning node wallet + {channels.length} {channels.length === 1 ? "channel" : "channels"}
             </p>
             <div
               className="mt-5 grid grid-cols-2 overflow-hidden rounded-control border border-line bg-line
                 [&>*]:bg-surface/75 [&>*]:p-3 [&>*:nth-child(odd)]:mr-px [&>*:nth-child(-n+2)]:mb-px"
             >
               <span className="text-[11px] text-muted">
-                Node wallet
+                Lightning node wallet
                 <strong className="mt-1 block text-[16px] font-semibold leading-none text-foreground">
                   <BalanceAmount sats={data.balances.nodeOnchainSpendable} />
                 </strong>
@@ -917,7 +929,7 @@ export function RouterLightningPanel({
           <div className="flex items-center justify-between gap-2">
             <span className={LABEL}>Liquidity</span>
             <span className="font-mono text-[11px] text-subtle">
-              {totalLiquidity > 0 ? `${outboundShare}% outbound` : "No usable"}
+              {totalLiquidity > 0 ? `${outboundShare}% outbound` : "No channels ready"}
             </span>
           </div>
           <div className="mt-3">
@@ -953,7 +965,7 @@ export function RouterLightningPanel({
             <ArrowUpRight size={16} className="flex-none" />
             <BalanceAmount sats={data.canSend} />
           </strong>
-          <p className="mt-2.5 text-[11.5px] text-muted">Outbound capacity for swap-in</p>
+          <p className="mt-2.5 text-[11.5px] text-muted">Available for On-chain → Lightning swaps</p>
         </Card>
 
         <Card className="flex flex-col justify-between border-line-strong p-5 transition-colors duration-200 hover:border-primary/30">
@@ -972,7 +984,7 @@ export function RouterLightningPanel({
             <ArrowDownLeft size={16} className="flex-none" />
             <BalanceAmount sats={data.canReceive} />
           </strong>
-          <p className="mt-2.5 text-[11.5px] text-muted">Inbound capacity for swap-out</p>
+          <p className="mt-2.5 text-[11.5px] text-muted">Available for Lightning → On-chain swaps</p>
         </Card>
       </div>
 
@@ -1003,7 +1015,7 @@ export function RouterLightningPanel({
           <Card className="border-line-strong p-6">
             <EmptyState
               title="No channels yet"
-              description="Fund the node wallet and open a channel to start serving Lightning swaps."
+              description="Fund the Lightning node wallet and open a channel to start serving Lightning swaps."
             />
           </Card>
         ) : visibleChannels.length === 0 ? (
@@ -1033,7 +1045,7 @@ export function RouterLightningPanel({
               <div key={sw.id} className="flex min-w-0 flex-col gap-2 px-5 py-4 text-[12px] text-muted">
                 <div className="flex flex-wrap items-center gap-3">
                   <StatusChip tone={sw.direction === "in" ? "primary" : "subtle"}>
-                    {sw.direction === "in" ? "On-chain → LN" : "LN → On-chain"}
+                    {sw.direction === "in" ? "On-chain → Lightning" : "Lightning → On-chain"}
                   </StatusChip>
                   <span>{sw.phase}</span>
                   <SatsAmount sats={sw.amount} className="font-semibold text-foreground" />

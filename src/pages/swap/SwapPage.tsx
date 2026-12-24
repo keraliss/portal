@@ -1222,7 +1222,7 @@ export function SwapPage() {
                       navigate(`/swap/reports/${encodeURIComponent(swapId)}`)
                     }
                   >
-                    View Report
+                    View report
                   </Button>
                 )}
               </div>
@@ -1243,12 +1243,12 @@ export function SwapPage() {
     <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 pb-4">
       <div>
         <h1 className="font-header text-[26px] font-bold text-foreground">
-          Initiate Swap
+          Swap
         </h1>
         <p className="mt-1 text-[13.5px] text-muted">
           {swapMode === "coinswap"
             ? "Route a private Bitcoin swap through multiple routers over Tor."
-            : "Swap on-chain Bitcoin privately through two routers over Lightning."}
+            : "Swap on-chain bitcoin privately through two routers, using Lightning in the middle."}
         </p>
       </div>
       <SegmentedToggle
@@ -1684,7 +1684,7 @@ export function SwapPage() {
           <Card className="flex flex-col gap-3 border-line-strong p-5">
             <div className="flex items-center justify-between">
               <h3 className="font-header text-[14px] font-bold text-foreground">
-                Swap Summary
+                Swap summary
               </h3>
               {quoteStatus && (
                 <span className="rounded-pill border border-primary/35 bg-primary/[0.08] px-2.5 py-1 font-mono text-[10px] uppercase tracking-widest text-primary">

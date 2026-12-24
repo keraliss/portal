@@ -112,7 +112,7 @@ function FidelityBondModal({ router, onClose }: { router: Router; onClose: () =>
     <Modal title="Fidelity Bond Details" onClose={onClose} footer={<Button variant="secondary" onClick={onClose}>Close</Button>}>
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
         <div className="min-w-0 rounded-xl border border-line p-3.5">
-          <span className="mb-2 block text-[11px] text-subtle">Tor Address</span>
+          <span className="mb-2 block text-[11px] text-subtle">Tor address</span>
           <strong className="block truncate font-mono text-[13px] text-foreground" title={router.address}>
             {routerName(router.address)}
           </strong>
@@ -162,10 +162,10 @@ function LightningTermsModal({ router, onClose }: { router: Router; onClose: () 
       <span className="text-subtle">Not offered</span>
     );
   return (
-    <Modal title="Lightning Terms" onClose={onClose} footer={<Button variant="secondary" onClick={onClose}>Close</Button>}>
+    <Modal title="Lightning terms" onClose={onClose} footer={<Button variant="secondary" onClick={onClose}>Close</Button>}>
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
         <div className="col-span-2 min-w-0 rounded-xl border border-line p-3.5">
-          <span className="mb-2 block text-[11px] text-subtle">Tor Address</span>
+          <span className="mb-2 block text-[11px] text-subtle">Tor address</span>
           <strong className="block truncate font-mono text-[13px] text-foreground" title={router.address}>
             {routerName(router.address)}
           </strong>
@@ -179,7 +179,7 @@ function LightningTermsModal({ router, onClose }: { router: Router; onClose: () 
           <strong className="font-mono text-[13px] text-foreground">{direction(terms.swapOut, terms.maxSwapOut)}</strong>
         </div>
         <div className="rounded-xl border border-line p-3.5">
-          <span className="mb-2 block text-[11px] text-subtle">Fee</span>
+          <span className="mb-2 block text-[11px] text-subtle">Lightning swap fee</span>
           <strong className="font-mono text-[13px] text-foreground">
             <SatsAmount sats={terms.baseFee} /> + {formatNumber(terms.amountRelativeFeePct, 6)}%
           </strong>
@@ -192,7 +192,7 @@ function LightningTermsModal({ router, onClose }: { router: Router; onClose: () 
         </div>
       </div>
       <p className="mt-3 text-[12px] leading-[1.5] text-subtle">
-        Limits come from the router&apos;s channels when its offer was last fetched.
+        Limits depend on the router&apos;s channels and may change. Use Poll to get the latest.
       </p>
     </Modal>
   );

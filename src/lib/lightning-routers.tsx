@@ -83,7 +83,7 @@ export function LiveRouterPicker({
             <span className="truncate font-mono text-foreground">{resolved.label}</span>
           ) : (
             <span className="truncate text-subtle">
-              {selectedAddress ? routerName(selectedAddress) : "Auto — choose from offerbook"}
+              {selectedAddress ? routerName(selectedAddress) : "Auto: pick the cheapest online router"}
             </span>
           )}
         </span>
@@ -118,7 +118,7 @@ export function LiveRouterPicker({
           </button>
           {options.length === 0 ? (
             <p className="px-3.5 py-3 text-[11.5px] text-subtle">
-              No Lightning routers in the offerbook yet.
+              No Lightning routers found yet.
             </p>
           ) : (
             options.map((r) => {
@@ -132,8 +132,8 @@ export function LiveRouterPicker({
                 ? "Used by the other hop"
                 : !serves
                   ? direction === "in"
-                    ? "Does not serve On-chain → LN"
-                    : "Does not serve LN → On-chain"
+                    ? "Does not support On-chain → Lightning"
+                    : "Does not support Lightning → On-chain"
                   : needsMore
                     ? `Needs ${r.requiredConfirms} confirmations`
                     : !inRange

@@ -63,7 +63,7 @@ export function LightningSwapReportPage() {
           {failed ? "Could not read Lightning reports." : "No Lightning swap report found for this swap."}
         </p>
         <Button variant="secondary" onClick={() => navigate("/swap/reports?mode=lightning")}>
-          Back to Swap Reports
+          Back to swap reports
         </Button>
       </div>
     );
@@ -77,15 +77,15 @@ export function LightningSwapReportPage() {
   const rawJson = JSON.stringify(report, null, 2);
 
   const partners = [
-    { address: report.firstRouter, role: "Hop 1 · On-chain → LN", feeSats: report.firstFeeSats },
-    { address: report.secondRouter, role: "Hop 2 · LN → On-chain", feeSats: report.secondFeeSats },
+    { address: report.firstRouter, role: "Hop 1 · On-chain → Lightning", feeSats: report.firstFeeSats },
+    { address: report.secondRouter, role: "Hop 2 · Lightning → On-chain", feeSats: report.secondFeeSats },
   ];
 
   return (
     <div className="flex h-full flex-col overflow-y-auto px-8 pb-8 pt-2">
       <ReportHeader
         backTo="/swap/reports?mode=lightning"
-        backLabel="Back to Swap Reports"
+        backLabel="Back to swap reports"
         swapId={report.swapId}
         status={LIGHTNING_REPORT_STATUS[report.status].swapStatus}
         action={
@@ -100,10 +100,10 @@ export function LightningSwapReportPage() {
         <ReportFailureBanner
           errorMessage={
             report.status === "pending"
-              ? "Not settled yet. Keep Portal running: recovery confirms the claim, or refunds hop 1 after its refund delay."
+              ? "Not settled yet. Keep Portal open so it can confirm the claim, or refund hop 1 after the refund delay."
               : report.status === "refunded"
                 ? "The swap did not complete. Your hop 1 funds were refunded to this wallet."
-                : "The swap did not complete, and no refund of hop 1 was seen. Check the funding transaction on-chain."
+                : "The swap did not complete, and no hop 1 refund has been seen yet. Check the funding transaction on a block explorer."
           }
         />
       )}
@@ -111,7 +111,7 @@ export function LightningSwapReportPage() {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.3fr)_1fr]">
         <div className="flex flex-col gap-4">
           <ReportHero
-            label="Amount Committed"
+            label="Amount sent"
             amountSats={report.sentSats}
             secondary={
               <>
@@ -121,17 +121,17 @@ export function LightningSwapReportPage() {
             tags={[
               "Routed Lightning swap",
               "2 routers",
-              `${report.minConfirmations} conf requested`,
+              `${report.minConfirmations} ${report.minConfirmations === 1 ? "confirmation" : "confirmations"} requested`,
             ]}
             durationSeconds={report.durationSeconds}
             startTimestamp={startTimestamp}
             endTimestamp={report.completedAt}
           />
 
-          <SectionCard title="On-chain Transactions">
+          <SectionCard title="On-chain transactions">
             <TxArtifact
-              label="Funding HTLC"
-              caption="The on-chain HTLC output you funded for Hop 1."
+              label="Hop 1 funding"
+              caption="The on-chain payment you made to fund hop 1."
               txid={fundingTxid}
               vout={fundingVout}
               amountSats={report.sentSats}
@@ -139,7 +139,7 @@ export function LightningSwapReportPage() {
               arrow="↗"
             />
             {report.claimTxid && <TxArtifact
-              label="Claim Transaction"
+              label="Claim transaction"
               caption="Hop 2 amount before the claim transaction’s mining fee."
               txid={report.claimTxid}
               amountSats={report.receivedSats}
@@ -150,8 +150,8 @@ export function LightningSwapReportPage() {
         </div>
 
         <div className="flex flex-col gap-4">
-          <SectionCard title="Fee Details">
-            <Row label="Before claim mining fee">
+          <SectionCard title="Fee details">
+            <Row label="You receive (before claim mining fee)">
               <SatsAmount sats={report.receivedSats} />
             </Row>
             <Row label="Hop 1 router fee">
@@ -186,7 +186,7 @@ export function LightningSwapReportPage() {
             </div>
           </SectionCard>
 
-          <SectionCard title="Swap Partners (2)">
+          <SectionCard title="Swap partners (2)">
             {partners.map((entry) => (
               <div
                 key={entry.role}

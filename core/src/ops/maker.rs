@@ -1272,9 +1272,9 @@ pub fn get_maker_status(
         Some(runtime) if runtime.server.lightning.is_none() => {
             let count = runtime.server.ln_swaps.lock()?.len();
             if count > 0 {
-                Some(format!("Lightning disconnected. Unmonitored Lightning swaps: {count}. Reconnect the node and restart the router immediately."))
+                Some(format!("Lightning is disconnected, and {count} Lightning swaps are not being watched. Reconnect the node and restart the router now."))
             } else if entry.settings.ldk_server_url.is_some() {
-                Some("Lightning configured but disconnected. Check the node settings and restart this router.".into())
+                Some("A Lightning node is configured but not connected. Check the node settings and restart this router.".into())
             } else {
                 None
             }
@@ -1282,7 +1282,7 @@ pub fn get_maker_status(
         Some(runtime) if runtime.node_unreachable.load(Ordering::Relaxed) => {
             let count = runtime.server.ln_swaps.lock()?.len();
             if count > 0 {
-                Some(format!("The Lightning node is not answering. Unwatched Lightning swaps: {count}. Check that the node is running and that this router's node address and API key are right. You can stop the router to fix its settings."))
+                Some(format!("The Lightning node is not answering, and {count} Lightning swaps are not being watched. Check that the node is running and that this router's node address and API key are right. You can stop the router to fix its settings."))
             } else {
                 Some("The Lightning node is not answering. Check that the node is running and that this router's node address and API key are right.".into())
             }

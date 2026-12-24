@@ -279,6 +279,7 @@ async fn open_taker(
         active_swap: Mutex::new(None),
         ln_recovery: AtomicBool::new(false),
         active_ln_swap: Mutex::new(None),
+        ln_reconcile: Mutex::new(()),
         preparation: Default::default(),
         sync_cancel: Arc::new(AtomicBool::new(false)),
         sync_in_flight: Arc::new(AtomicBool::new(false)),

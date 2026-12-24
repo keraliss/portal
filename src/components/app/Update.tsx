@@ -197,7 +197,7 @@ function UpdateDialog({ info, onClose }: { info: UpdateInfo; onClose: () => void
               {list(blockers.lightningRouters.map((id) => `Router ${id}`))}{" "}
               {blockers.lightningRouters.length === 1 ? "is" : "are"} watching Lightning swaps.
               Let them settle before stopping: a stopped router does not watch its swaps, and
-              could lose the payment if a refund deadline passes while it is down.
+              could lose funds if a refund deadline passes while it is down.
             </>
           )}
         </Notice>

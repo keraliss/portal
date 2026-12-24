@@ -5,7 +5,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{atomic::Ordering, Arc},
     time::Duration,
 };
 
@@ -350,6 +350,18 @@ pub async fn start_lightning_routed_swap(
                     p.phase = LightningSwapPhaseDto::Failed;
                     p.error = Some(err.message.clone());
                 }
+                // Scheduled while `progress` is held, as on success: a worker ending now reads
+                // the terminal phase and reschedules, so the swap's earlier call may have been
+                // refused only by a worker that has since gone.
+                let report_pending =
+                    lightning_reports(wallet, &swap_instance.journal_key).map_or(true, |reports| {
+                        reports
+                            .values()
+                            .any(|r| r.status == LightningReportStatusDto::Pending)
+                    });
+                if pending || report_pending {
+                    schedule_recovery(&swap_state, &swap_instance);
+                }
                 AppEvent::LnSwapFailed(err)
             }
         };
@@ -411,10 +423,10 @@ fn swap_error(
     let outpoint = funding.or_else(|| progress.and_then(|p| p.funding_outpoint.clone()));
     let reason = cause.message.trim().trim_end_matches('.');
     let message = if reason.is_empty() {
-        "Funds may already be committed. Keep Portal running so recovery can settle the swap or refund it after the timelock.".into()
+        "Your funds may already be committed. Keep Portal open so it can finish the swap or refund them after the refund delay.".into()
     } else {
         format!(
-            "{reason}. Funds may already be committed. Keep Portal running so recovery can settle the swap or refund it after the timelock."
+            "{reason}. Your funds may already be committed. Keep Portal open so it can finish the swap or refund them after the refund delay."
         )
     };
     let mut err = AppError::new(ErrorCode::ContractsBroadcasted, message);
@@ -574,10 +586,10 @@ pub(super) fn reconcile(
     records: Option<&[LnSwapStatus]>,
     as_of: u64,
 ) -> bool {
-    // The poll, a manual pass and a finishing swap can each reconcile; each saves the copy it
-    // read, so two at once would overwrite the other's settlement.
-    static RECONCILE: Mutex<()> = Mutex::new(());
-    let _one = RECONCILE.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = instance
+        .ln_reconcile
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let wallet = &instance.data_dir;
     let key = &instance.journal_key;
     let reports = match lightning_reports(wallet, key) {

@@ -1324,7 +1324,7 @@ function SettingsPanel({
       </SettingsSection>
       <SettingsSection
         title="Lightning node"
-        subtitle="Connect this router to a running Lightning node (takes effect at the next router start)"
+        subtitle="Connect this router to a running LDK server node. Changes apply the next time the router starts."
       >
         <div className="col-span-2 grid grid-cols-1 gap-4 md:grid-cols-3">
           <TextField
@@ -1333,7 +1333,7 @@ function SettingsPanel({
             value={form.ldkServerUrl}
             disabled={transitioning || saving}
             onChange={(e) => setForm((current) => ({ ...current, ldkServerUrl: e.target.value }))}
-            hint="host:port with no scheme"
+            hint="Enter host:port, without http:// or https://"
           />
           <TextField
             label="API key file"
@@ -1349,7 +1349,7 @@ function SettingsPanel({
             value={form.ldkTlsCertPath}
             disabled={transitioning || saving}
             onChange={(e) => setForm((current) => ({ ...current, ldkTlsCertPath: e.target.value }))}
-            hint="Self-signed cert from the node data dir"
+            hint="The node's self-signed certificate, found in its data folder"
           />
         </div>
       </SettingsSection>
@@ -1719,7 +1719,7 @@ export function RouterWorkspacePage() {
             )}
           </div>
         </header>
-        {status.lightningWarning && (
+        {status.lightningWarning && tab !== "lightning" && (
           <Notice tone="warning" className="mt-4">{status.lightningWarning}</Notice>
         )}
         <RouterUnresolvedPayments routerId={id} />
@@ -1799,6 +1799,7 @@ export function RouterWorkspacePage() {
               key={id}
               routerId={id}
               running={running}
+              warning={status.lightningWarning}
               onOpenSettings={() => setSearchParams({ tab: "settings" })}
             />
           )}

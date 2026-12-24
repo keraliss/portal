@@ -106,7 +106,7 @@ export interface CircuitView {
    * Asserted by the page, not inferred from the route. "Every router settled" comes well before
    * the swap is over — the crate still has to sweep the incoming contract and write the report —
    * and the journal's own `completed` lands before that report exists. Taking it from the page
-   * keeps the diagram, the heading and the View Report button changing at one moment.
+   * keeps the diagram, the heading and the View report button changing at one moment.
    */
   complete: boolean;
   failed: boolean;

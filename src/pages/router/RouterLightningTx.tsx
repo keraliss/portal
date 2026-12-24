@@ -105,7 +105,7 @@ export function RouterLightningTx({
       ].includes(e.code);
       setPayment(rejected ? null : { hash, status: "unknown" });
       setStale(true);
-      pushFailure(e, rejected ? "Payment was not submitted." : "Check the node before retrying.");
+      pushFailure(e, rejected ? "Payment was not submitted." : "Payment status unknown. Check the node's payments before retrying, to avoid paying twice.");
     } finally {
       setPaying(false);
     }
@@ -166,9 +166,9 @@ export function RouterLightningTx({
               <Zap size={15} strokeWidth={2} />
             </span>
             <div>
-              <h2 className="font-header text-[15px] font-bold text-foreground">Send (Pay invoice)</h2>
+              <h2 className="font-header text-[15px] font-bold text-foreground">Pay invoice</h2>
               <p className="text-[11.5px] text-subtle">
-                Pay a BOLT11 invoice directly from this router&apos;s Lightning channels.
+                Pay a Lightning invoice from this router&apos;s channels.
               </p>
             </div>
           </div>
@@ -231,9 +231,9 @@ export function RouterLightningTx({
               <Zap size={15} strokeWidth={2} />
             </span>
             <div>
-              <h2 className="font-header text-[15px] font-bold text-foreground">Receive (Create invoice)</h2>
+              <h2 className="font-header text-[15px] font-bold text-foreground">Create invoice</h2>
               <p className="text-[11.5px] text-subtle">
-                Generate a BOLT11 invoice directly on this router&apos;s Lightning node.
+                Create a Lightning invoice on this router&apos;s node.
               </p>
             </div>
           </div>

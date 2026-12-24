@@ -100,6 +100,9 @@ pub struct TakerInstance {
     /// Keeps the wallet available for claim fee bumps after its last session leaves.
     pub ln_recovery: AtomicBool,
     pub active_ln_swap: Mutex<Option<crate::types::LightningSwapProgressDto>>,
+    /// The recovery poll, a manual pass and a finishing swap each save the reports they read, so
+    /// two reconciling this wallet at once would overwrite each other's settlement.
+    pub ln_reconcile: Mutex<()>,
     /// How far a `prepare_swap` in flight has got. It holds the taker for its whole run, so its
     /// own log lines are the only progress there is.
     pub preparation: Arc<Mutex<Option<crate::types::SwapPreparationDto>>>,

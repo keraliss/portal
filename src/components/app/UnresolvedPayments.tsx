@@ -92,10 +92,10 @@ export function UnresolvedPayments({ verb }: { verb: "sending" | "swapping" }) {
 }
 
 const ROUTER_SPEND_LABELS: Record<string, string> = {
-  send_maker_to_address: "A send",
-  fund_maker_node: "A node funding",
-  sweep_maker_node: "A node sweep",
-  open_maker_channel: "A channel open",
+  send_maker_to_address: "Send",
+  fund_maker_node: "Move to Lightning node",
+  sweep_maker_node: "Move to router wallet",
+  open_maker_channel: "Channel open",
 };
 
 /**
@@ -122,14 +122,14 @@ export function RouterUnresolvedPayments({ routerId }: { routerId: string }) {
     <Notice tone="warning" icon={<AlertTriangle size={16} strokeWidth={2} />} className="mt-4">
       <div className="flex flex-col gap-3">
         <p>
-          {blocking.length === 1 ? "An earlier payment from this router is" : `${blocking.length} earlier payments from this router are`}{" "}
-          unconfirmed, so its sends, node transfers and channel opens are paused. Trying again
-          now could pay twice.
+          {blocking.length === 1 ? "An earlier payment from this router has" : `${blocking.length} earlier payments from this router have`}{" "}
+          not been confirmed, so sending, moving funds to or from the Lightning node, and opening
+          channels are paused. Retrying now could send the same funds twice.
         </p>
         {blocking.map((op) => (
           <div key={op.operationId} className="flex flex-col gap-2 border-t border-line pt-3">
             <span className="text-[12.5px] text-foreground">
-              {ROUTER_SPEND_LABELS[op.kind] ?? "A payment"}
+              {ROUTER_SPEND_LABELS[op.kind] ?? "Payment"}
               {op.request?.amountSats != null && (
                 <> of <SatsAmount sats={op.request.amountSats} /></>
               )}
@@ -138,8 +138,8 @@ export function RouterUnresolvedPayments({ routerId }: { routerId: string }) {
               {formatRelativeTime(op.createdAt)}
             </span>
             <span className="text-[11.5px] text-subtle">
-              Check the router wallet, the node wallet and the channel list for it before going
-              on.
+              Before you continue, check the router wallet, the Lightning node wallet and the
+              channel list to see whether it went through.
             </span>
             <Button
               size="sm"
@@ -154,7 +154,7 @@ export function RouterUnresolvedPayments({ routerId }: { routerId: string }) {
                   .finally(() => setWorking(null));
               }}
             >
-              It didn't go through — let me try again
+              It did not go through. Allow a retry
             </Button>
           </div>
         ))}

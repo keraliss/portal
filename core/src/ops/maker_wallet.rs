@@ -256,6 +256,30 @@ pub async fn send_maker_to_address(
     fee_rate: Option<f64>,
     outpoints: Option<Vec<Outpoint>>,
 ) -> Result<SendResult, AppError> {
+    send_from_maker_wallet(
+        state,
+        || get_maker_wallet_handle(state, &router_id),
+        |_| Ok(()),
+        address,
+        amount_sats,
+        fee_rate,
+        outpoints,
+    )
+    .await
+}
+
+/// `wallet` is resolved once the send holds the fund-moving guard, and `still_current` runs under
+/// the wallet's write lock right before signing, so a caller can tie the send to the router
+/// runtime it checked.
+pub(crate) async fn send_from_maker_wallet(
+    state: &Arc<AppState>,
+    wallet: impl FnOnce() -> Result<Arc<RwLock<Wallet>>, AppError>,
+    still_current: impl FnOnce(&Arc<RwLock<Wallet>>) -> Result<(), AppError> + Send + 'static,
+    address: String,
+    amount_sats: u64,
+    fee_rate: Option<f64>,
+    outpoints: Option<Vec<Outpoint>>,
+) -> Result<SendResult, AppError> {
     let address = address.trim().to_string();
     if address.is_empty() {
         return Err(AppError::new(
@@ -281,7 +305,7 @@ pub async fn send_maker_to_address(
         &state.sensitive_operation_active,
         SensitiveOperation::SendTakerFunds,
     )?;
-    let wallet = get_maker_wallet_handle(state, &router_id)?;
+    let wallet = wallet()?;
     let outpoints = outpoints
         .map(|list| {
             list.into_iter()
@@ -295,9 +319,9 @@ pub async fn send_maker_to_address(
         .transpose()?;
 
     tokio::task::spawn_blocking(move || -> Result<SendResult, AppError> {
-        let txid = wallet
-            .write()?
-            .send_to_address(amount_sats, address, fee_rate, outpoints)?;
+        let mut guard = wallet.write()?;
+        still_current(&wallet)?;
+        let txid = guard.send_to_address(amount_sats, address, fee_rate, outpoints)?;
         Ok(SendResult {
             txid: txid.to_string(),
         })

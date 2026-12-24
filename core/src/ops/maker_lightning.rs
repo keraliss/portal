@@ -1,7 +1,8 @@
 //! Router Lightning node operations backed by `MakerServer.lightning`.
 
+use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc, RwLock};
 
 use openswap::bitcoin::hashes::sha256;
 use openswap::bitcoin::secp256k1::PublicKey;
@@ -11,13 +12,14 @@ use openswap::lightning::{
     ChannelId, ChannelState, InvoiceParams, LightningBackend, LightningError, OpenChannelRequest,
 };
 use openswap::maker::{lightning_handlers::ln_recover_now, MakerServer};
-use openswap::wallet::{LnMakerDirection, LnMakerPhase};
+use openswap::wallet::{LnMakerDirection, LnMakerPhase, Wallet};
 
 use crate::error::{AppError, ErrorCode};
-use crate::state::AppState;
+use crate::state::{AppState, MakerHandle};
 use crate::types::{
-    AddressTypeDto, LightningPaymentStatus, RouterChannelDto, RouterLightningBalancesDto,
-    RouterLightningDto, RouterLightningInvoiceDto, RouterLightningNodeDto, RouterLightningSwapDto,
+    AddressTypeDto, LightningPaymentStatus, MakerPhase, RouterChannelDto,
+    RouterLightningBalancesDto, RouterLightningDto, RouterLightningInvoiceDto,
+    RouterLightningNodeDto, RouterLightningSwapDto,
 };
 
 fn map_ln_error(err: LightningError) -> AppError {
@@ -31,7 +33,7 @@ fn map_ln_error(err: LightningError) -> AppError {
         LightningError::InsufficientFunds => {
             return AppError::new(
                 ErrorCode::LightningInsufficientFunds,
-                "Insufficient funds on the Lightning node.",
+                "Not enough funds in the Lightning node wallet or channels.",
             )
         }
         LightningError::InvalidResponse(_) => "The Lightning node returned an invalid response.",
@@ -74,7 +76,7 @@ fn lightning_backend(server: &MakerServer) -> Result<Arc<dyn LightningBackend>, 
     server.lightning.clone().ok_or_else(|| {
         AppError::new(
             ErrorCode::LightningNotConfigured,
-            "Lightning node is not connected for this router.",
+            "This router is not connected to its Lightning node.",
         )
     })
 }
@@ -84,13 +86,13 @@ fn parse_peer(peer: &str) -> Result<(PublicKey, String), AppError> {
     let (pubkey_str, address) = trimmed.split_once('@').ok_or_else(|| {
         AppError::new(
             ErrorCode::LightningInvalidPeer,
-            "Enter a peer URI in the form pubkey@host:port.",
+            "Enter the peer as pubkey@host:port.",
         )
     })?;
     let pubkey = PublicKey::from_str(pubkey_str).map_err(|_| {
         AppError::new(
             ErrorCode::LightningInvalidPeer,
-            "Invalid node public key in peer URI.",
+            "The peer public key is not valid.",
         )
     })?;
     let (host, port_str) = address.rsplit_once(':').ok_or_else(|| {
@@ -181,7 +183,7 @@ pub async fn get_maker_lightning(
                 phase: match swap.phase {
                     LnMakerPhase::InAccepted => "awaiting funding",
                     LnMakerPhase::InPaid => "invoice paid",
-                    LnMakerPhase::InSwept => "sweeping on-chain",
+                    LnMakerPhase::InSwept => "moving to the router wallet",
                     LnMakerPhase::OutAccepted => "awaiting payment",
                     LnMakerPhase::OutFunded => "awaiting claim",
                 }
@@ -316,6 +318,9 @@ pub async fn fund_maker_node(
     }
     let (server, _) = running_server(state, &router_id)?;
     let ln = lightning_backend(&server)?;
+    // Weak for the same reason as the poll: the router's last reference must not drop here.
+    let addressed = Arc::downgrade(&server);
+    drop(server);
     let node_address = tokio::task::spawn_blocking(move || {
         ln.new_onchain_address()
             .map(|addr| addr.to_string())
@@ -324,9 +329,54 @@ pub async fn fund_maker_node(
     .await
     .map_err(AppError::internal)??;
 
-    let result = crate::ops::maker_wallet::send_maker_to_address(
+    // A stop and restart may have repointed the router at another node, and the address then
+    // belongs to a node this router no longer uses. Checked when the send starts, and again
+    // under the wallet's write lock just before it signs.
+    let not_current = || {
+        AppError::new(
+            ErrorCode::RouterNotRunning,
+            "The router stopped or restarted while Portal was sending to its Lightning node. Nothing was sent. Try again.",
+        )
+    };
+    let current_wallet = {
+        let router_id = router_id.clone();
+        move |makers: &HashMap<String, MakerHandle>| {
+            makers
+                .get(&router_id)
+                // A stopping server has made its last wallet save, so the wallet lock no longer
+                // holds off the stop and a restart behind it.
+                .filter(|entry| matches!(entry.phase, MakerPhase::Starting | MakerPhase::Running))
+                .and_then(|entry| entry.runtime.as_ref())
+                .filter(|runtime| !runtime.server.shutdown.load(Ordering::Relaxed))
+                .filter(|runtime| std::ptr::eq(Arc::as_ptr(&runtime.server), addressed.as_ptr()))
+                .map(|runtime| runtime.server.wallet.clone())
+                .ok_or_else(not_current)
+        }
+    };
+    let recheck = {
+        let state = state.clone();
+        let current_wallet = current_wallet.clone();
+        move |wallet: &Arc<RwLock<Wallet>>| {
+            // Never wait on `makers` while holding the wallet: other paths take them the other way.
+            for _ in 0..20 {
+                if let Ok(makers) = state.makers.try_lock() {
+                    return current_wallet(&makers).and_then(|now| {
+                        if Arc::ptr_eq(&now, wallet) {
+                            Ok(())
+                        } else {
+                            Err(not_current())
+                        }
+                    });
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(not_current())
+        }
+    };
+    let result = crate::ops::maker_wallet::send_from_maker_wallet(
         state,
-        router_id,
+        || current_wallet(&*state.makers.lock()?),
+        recheck,
         node_address,
         amount_sats,
         fee_rate,
@@ -414,7 +464,7 @@ pub async fn open_maker_channel(
             return Err(AppError::new(
                 ErrorCode::LightningInsufficientFunds,
                 format!(
-                    "Node wallet has {spendable} sats spendable, which is less than {amount_sats} sats. Fund the node wallet first."
+                    "The Lightning node wallet has only {spendable} sats spendable, but this needs {amount_sats} sats. Fund the Lightning node wallet first."
                 ),
             ));
         }
@@ -538,7 +588,7 @@ pub async fn pay_maker_lightning_invoice(
         if matches!(
             ln.payment_outcome(hash).map_err(|_| AppError::new(
                 ErrorCode::LightningPaymentNotSubmitted,
-                "Payment was not submitted. Portal could not check for an earlier payment. Check the Lightning node and try again.",
+                "Payment not sent: Portal could not check whether it was already paid. Check the Lightning node, then try again.",
             ))?,
             PaymentOutcome::Settled(_) | PaymentOutcome::Pending
         ) {

@@ -88,7 +88,7 @@ export function QuitShutdown() {
             ? `The router ${blockers.lightningRouters[0]} has`
             : `${blockers.lightningRouters.length} routers have`}{" "}
           Lightning swaps in flight. Quitting leaves them unwatched until the router is started
-          again, and the router could lose the payment if a refund deadline passes meanwhile.
+          again, and the router could lose funds if a refund deadline passes while it is down.
         </p>
       )}
       {blockers.runningRouters.length > 0 && (

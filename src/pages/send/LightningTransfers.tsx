@@ -29,7 +29,7 @@ function RouterEstimate({ routers, amount, direction }: {
       />
       {!router ? (
         <p className="text-[12px] text-subtle">
-          {selected ? "This router cannot serve these terms." : "No matching Lightning offers."}
+          {selected ? "This router cannot handle this amount or direction." : "No routers match this amount and direction."}
         </p>
       ) : amount > 0 && (
         <div className="flex flex-wrap justify-between gap-2 border-t border-line pt-3 text-[12px] text-muted">
@@ -52,21 +52,21 @@ export function LightningTransfers() {
   const msat = invoice.valid?.amountMsat;
   const digits = input.replace(/[,_\s]/g, "");
   const amount = Number(digits);
-  const unavailable = <p className="text-[12px] text-subtle">{failed ? "Offerbook unavailable." : "Loading offers…"}</p>;
+  const unavailable = <p className="text-[12px] text-subtle">{failed ? "Could not load Lightning routers." : "Loading routers…"}</p>;
 
   return (
     <div className="flex flex-col gap-4">
       <Notice>
-        You can check invoices and compare advertised fees here. This on-chain wallet cannot pay or issue Lightning
-        invoices. A connected router can do both from its own channels.{" "}
-        <Link className="text-primary underline" to="/swap?mode=lightning">Swap on-chain funds via Lightning</Link>
+        Check a Lightning invoice and compare router fees here. This wallet cannot pay or create Lightning
+        invoices yet; a router can do both from its own channels.{" "}
+        <Link className="text-primary underline" to="/swap?mode=lightning">Start a routed Lightning swap</Link>
       </Notice>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="flex min-w-0 flex-col gap-4 border-line-strong p-6">
           <h2 className="font-header text-[15px] font-bold text-foreground">On-chain → Lightning</h2>
           <LightningInvoiceField invoice={invoice} />
           {invoice.valid && (!msat || msat % 1000 !== 0) ? (
-            <p className="text-[12px] text-warning">A fee estimate needs a fixed invoice amount in whole sats.</p>
+            <p className="text-[12px] text-warning">Fee estimates need an invoice with a fixed amount in whole sats.</p>
           ) : routers ? (
             <RouterEstimate routers={routers} direction="in" amount={msat ? msat / 1000 : 0} />
           ) : unavailable}

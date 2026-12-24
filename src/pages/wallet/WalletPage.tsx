@@ -482,7 +482,7 @@ export function WalletPage() {
                       </span>
                     </span>
                     <span className="flex flex-col items-end gap-1 text-[11px] text-muted">
-                      <span>Before claim fee <SatsAmount sats={tx.receivedSats} className="text-foreground" /></span>
+                      <span>You receive (before claim mining fee) <SatsAmount sats={tx.receivedSats} className="text-foreground" /></span>
                       <span>Router fees <SatsAmount sats={tx.firstFeeSats + tx.secondFeeSats} /></span>
                     </span>
                   </Link>

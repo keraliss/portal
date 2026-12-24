@@ -21,7 +21,7 @@ pub fn decode_lightning_invoice(raw: &str) -> Result<LightningInvoiceDto, AppErr
     if invoice.currency() == Currency::Simnet {
         return Err(AppError::new(
             ErrorCode::InvalidInput,
-            "Simnet invoices are unsupported.",
+            "Invoices for simnet are not supported.",
         ));
     }
     let expires_at = invoice
@@ -47,7 +47,7 @@ pub(super) fn payment_amount(
     match (invoice_msat, amount_sats) {
         (Some(0), _) => Err(AppError::new(
             ErrorCode::InvalidInput,
-            "Invalid zero-value invoice.",
+            "This invoice has an amount of 0 and cannot be paid. Ask for a new invoice.",
         )),
         (Some(_), None) => Ok(None),
         (Some(_), Some(_)) => Err(AppError::new(
