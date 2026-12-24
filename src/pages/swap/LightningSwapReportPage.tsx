@@ -1,7 +1,8 @@
 import { Braces, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { listLightningSwapReports } from "../../api/commands";
+import { subscribe } from "../../api/transport";
 import type { LightningSwapReport } from "../../api/types";
 import { CopyButton, Modal, SatsAmount } from "../../components/ui/display";
 import { Button } from "../../components/ui/inputs";
@@ -27,25 +28,46 @@ export function LightningSwapReportPage() {
   const [loading, setLoading] = useState(true);
   const [jsonOpen, setJsonOpen] = useState(false);
 
+  // Loads overlap (mount, events, the poll); only the latest may land, and none after unmount.
+  const seq = useRef(0);
+  const load = useCallback(async () => {
+    const mine = ++seq.current;
+    try {
+      const all = await listLightningSwapReports();
+      if (mine === seq.current) {
+        setReport(all.find((r) => r.swapId === swapId) ?? null);
+        setFailed(false);
+      }
+    } catch {
+      // A failed refresh keeps the report already shown.
+      if (mine === seq.current) setFailed(true);
+    } finally {
+      if (mine === seq.current) setLoading(false);
+    }
+  }, [swapId]);
+
   useEffect(() => {
-    let active = true;
     setLoading(true);
     setFailed(false);
-    void listLightningSwapReports()
-      .then((all) => {
-        if (!active) return;
-        setReport(all.find((r) => r.swapId === swapId) ?? null);
-      })
-      .catch(() => {
-        if (active) setFailed(true);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    setReport(null);
+    void load();
+    const listeners = ["ln-swap://finished", "ln-swap://updated"].map((event) =>
+      subscribe<string>(event, (id) => {
+        if (id === swapId) void load();
+      }),
+    );
     return () => {
-      active = false;
+      seq.current++;
+      for (const listener of listeners) void listener.then((stop) => stop());
     };
-  }, [swapId]);
+  }, [swapId, load]);
+
+  const pending = report?.status === "pending";
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setInterval(() => void load(), 30_000);
+    return () => clearInterval(timer);
+  }, [pending, load]);
 
   if (loading) {
     return (
@@ -56,7 +78,7 @@ export function LightningSwapReportPage() {
     );
   }
 
-  if (failed || !report) {
+  if (!report) {
     return (
       <div className="grid h-full place-items-center gap-3 text-center">
         <p className="text-[13px] text-subtle">

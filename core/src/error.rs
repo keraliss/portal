@@ -186,6 +186,14 @@ impl AppError {
         )
     }
 
+    /// A request tied to one run of a router found a different run, or none, when it ran.
+    pub fn router_restarted() -> Self {
+        Self::new(
+            ErrorCode::RouterNotRunning,
+            "The router restarted after this was requested. Nothing was done. Try again.",
+        )
+    }
+
     pub fn maker_not_initialized() -> Self {
         Self::new(ErrorCode::RouterNotInitialized, "router is not initialized")
     }

@@ -13,7 +13,7 @@ use openswap::wallet::Wallet;
 
 use crate::ops::chain_backend;
 use crate::error::AppError;
-use crate::state::AppState;
+use crate::state::{AppState, MakerRun};
 use crate::error::ErrorCode;
 use crate::security::operation::{SensitiveOperation, SensitiveOperationGuard};
 use crate::types::{
@@ -33,11 +33,7 @@ pub fn get_maker_wallet_handle(
     let entry = makers
         .get(router_id)
         .ok_or_else(|| AppError::maker_not_found(router_id))?;
-    entry
-        .runtime
-        .as_ref()
-        .map(|runtime| runtime.server.wallet.clone())
-        .ok_or_else(AppError::maker_not_initialized)
+    Ok(entry.runtime_of(None)?.server.wallet.clone())
 }
 
 pub async fn get_maker_balances(
@@ -251,6 +247,7 @@ pub async fn list_maker_fidelity_bonds(
 pub async fn send_maker_to_address(
     state: &Arc<AppState>,
     router_id: String,
+    run: Option<&MakerRun>,
     address: String,
     amount_sats: u64,
     fee_rate: Option<f64>,
@@ -258,7 +255,13 @@ pub async fn send_maker_to_address(
 ) -> Result<SendResult, AppError> {
     send_from_maker_wallet(
         state,
-        || get_maker_wallet_handle(state, &router_id),
+        || {
+            let makers = state.makers.lock()?;
+            let entry = makers
+                .get(&router_id)
+                .ok_or_else(|| AppError::maker_not_found(&router_id))?;
+            Ok(entry.runtime_of(run)?.server.wallet.clone())
+        },
         |_| Ok(()),
         address,
         amount_sats,

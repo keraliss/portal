@@ -15,7 +15,7 @@ use openswap::maker::{lightning_handlers::ln_recover_now, MakerServer};
 use openswap::wallet::{LnMakerDirection, LnMakerPhase, Wallet};
 
 use crate::error::{AppError, ErrorCode};
-use crate::state::{AppState, MakerHandle};
+use crate::state::{AppState, MakerHandle, MakerRun};
 use crate::types::{
     AddressTypeDto, LightningPaymentStatus, MakerPhase, RouterChannelDto,
     RouterLightningBalancesDto, RouterLightningDto, RouterLightningInvoiceDto,
@@ -54,6 +54,7 @@ fn invoice_network_matches(network: openswap::bitcoin::Network, invoice: &str) -
 fn running_server(
     state: &Arc<AppState>,
     router_id: &str,
+    run: Option<&MakerRun>,
 ) -> Result<(Arc<MakerServer>, bool), AppError> {
     let makers = state.makers.lock()?;
     let entry = makers
@@ -64,11 +65,7 @@ fn running_server(
         .ldk_server_url
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
-    let server = entry
-        .runtime
-        .as_ref()
-        .map(|rt| rt.server.clone())
-        .ok_or_else(AppError::maker_not_initialized)?;
+    let server = entry.runtime_of(run)?.server.clone();
     Ok((server, configured))
 }
 
@@ -114,7 +111,7 @@ pub async fn get_maker_lightning(
     state: &Arc<AppState>,
     router_id: String,
 ) -> Result<RouterLightningDto, AppError> {
-    let (server, configured) = running_server(state, &router_id)?;
+    let (server, configured) = running_server(state, &router_id, None)?;
     let Some(ln) = server.lightning.clone() else {
         return Ok(RouterLightningDto {
             configured,
@@ -247,8 +244,9 @@ pub async fn get_maker_lightning(
 pub async fn recover_maker_lightning_swaps(
     state: &Arc<AppState>,
     router_id: String,
+    run: Option<&MakerRun>,
 ) -> Result<usize, AppError> {
-    let (server, _) = running_server(state, &router_id)?;
+    let (server, _) = running_server(state, &router_id, run)?;
     if server.lightning.is_none() || server.ln_router.is_none() {
         return Err(AppError::new(
             ErrorCode::LightningNotConfigured,
@@ -267,7 +265,7 @@ pub async fn get_maker_lightning_payment(
 ) -> Result<LightningPaymentStatus, AppError> {
     let hash = sha256::Hash::from_str(&payment_hash)
         .map_err(|_| AppError::new(ErrorCode::InvalidInput, "Invalid Lightning payment hash."))?;
-    let (server, _) = running_server(state, &router_id)?;
+    let (server, _) = running_server(state, &router_id, None)?;
     let ln = lightning_backend(&server)?;
     tokio::task::spawn_blocking(move || {
         ln.payment_outcome(hash)
@@ -293,7 +291,7 @@ pub async fn get_maker_node_address(
     state: &Arc<AppState>,
     router_id: String,
 ) -> Result<String, AppError> {
-    let (server, _) = running_server(state, &router_id)?;
+    let (server, _) = running_server(state, &router_id, None)?;
     let ln = lightning_backend(&server)?;
     tokio::task::spawn_blocking(move || {
         ln.new_onchain_address()
@@ -307,6 +305,7 @@ pub async fn get_maker_node_address(
 pub async fn fund_maker_node(
     state: &Arc<AppState>,
     router_id: String,
+    run: Option<&MakerRun>,
     amount_sats: u64,
     fee_rate: Option<f64>,
 ) -> Result<String, AppError> {
@@ -316,7 +315,7 @@ pub async fn fund_maker_node(
             "Enter an amount greater than 0 sats.",
         ));
     }
-    let (server, _) = running_server(state, &router_id)?;
+    let (server, _) = running_server(state, &router_id, run)?;
     let ln = lightning_backend(&server)?;
     // Weak for the same reason as the poll: the router's last reference must not drop here.
     let addressed = Arc::downgrade(&server);
@@ -370,7 +369,10 @@ pub async fn fund_maker_node(
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            Err(not_current())
+            Err(AppError::new(
+                ErrorCode::RouterBusy,
+                "The router was busy with a start or stop while Portal was sending to its Lightning node. Nothing was sent. Try again.",
+            ))
         }
     };
     let result = crate::ops::maker_wallet::send_from_maker_wallet(
@@ -389,6 +391,7 @@ pub async fn fund_maker_node(
 pub async fn sweep_maker_node(
     state: &Arc<AppState>,
     router_id: String,
+    run: Option<&MakerRun>,
     amount_sats: Option<u64>,
     fee_rate: Option<u64>,
 ) -> Result<String, AppError> {
@@ -406,7 +409,7 @@ pub async fn sweep_maker_node(
             ));
         }
     }
-    let (server, _) = running_server(state, &router_id)?;
+    let (server, _) = running_server(state, &router_id, run)?;
     let ln = lightning_backend(&server)?;
     let router_addr =
         crate::ops::maker_wallet::get_maker_new_address(state, router_id, AddressTypeDto::P2tr)
@@ -428,6 +431,7 @@ pub async fn sweep_maker_node(
 pub async fn open_maker_channel(
     state: &Arc<AppState>,
     router_id: String,
+    run: Option<&MakerRun>,
     peer: String,
     amount_sats: u64,
     push_sats: Option<u64>,
@@ -454,7 +458,7 @@ pub async fn open_maker_channel(
             None => None,
         };
     let announce = announce_channel.unwrap_or(false);
-    let (server, _) = running_server(state, &router_id)?;
+    let (server, _) = running_server(state, &router_id, run)?;
     let ln = lightning_backend(&server)?;
 
     tokio::task::spawn_blocking(move || -> Result<String, AppError> {
@@ -486,13 +490,14 @@ pub async fn open_maker_channel(
 pub async fn close_maker_channel(
     state: &Arc<AppState>,
     router_id: String,
+    run: Option<&MakerRun>,
     user_channel_id: String,
     counterparty: String,
     force: bool,
 ) -> Result<(), AppError> {
     let pubkey = PublicKey::from_str(counterparty.trim())
         .map_err(|_| AppError::new(ErrorCode::LightningInvalidPeer, "Invalid peer public key."))?;
-    let (server, _) = running_server(state, &router_id)?;
+    let (server, _) = running_server(state, &router_id, run)?;
     let ln = lightning_backend(&server)?;
     // Same reason as the poll above: the router's last reference must not drop on this worker.
     let closer = Arc::downgrade(&server);
@@ -536,7 +541,7 @@ pub async fn create_maker_lightning_invoice(
             })
         })
         .transpose()?;
-    let (server, _) = running_server(state, &router_id)?;
+    let (server, _) = running_server(state, &router_id, None)?;
     let ln = lightning_backend(&server)?;
     tokio::task::spawn_blocking(move || -> Result<RouterLightningInvoiceDto, AppError> {
         let created = ln
@@ -570,12 +575,13 @@ pub async fn create_maker_lightning_invoice(
 pub async fn pay_maker_lightning_invoice(
     state: &Arc<AppState>,
     router_id: String,
+    run: Option<&MakerRun>,
     invoice: String,
     amount_sats: Option<u64>,
 ) -> Result<String, AppError> {
     let decoded = super::lightning::decode_lightning_invoice(&invoice)?;
     let amount_msat = super::lightning::payment_amount(decoded.amount_msat, amount_sats)?;
-    let (server, _) = running_server(state, &router_id)?;
+    let (server, _) = running_server(state, &router_id, run)?;
     let ln = lightning_backend(&server)?;
     tokio::task::spawn_blocking(move || -> Result<String, AppError> {
         if !invoice_network_matches(server.config.network, &decoded.network) {

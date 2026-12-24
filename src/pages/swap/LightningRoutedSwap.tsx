@@ -21,6 +21,7 @@ import type {
   LightningSwapReport,
   PendingLightningSwap,
 } from "../../api/types";
+import { isAppError } from "../../api/types";
 import { Checklist, type CheckState } from "../../components/ui/Checklist";
 import {
   AmountTile,
@@ -261,9 +262,10 @@ export function LightningRoutedSwap() {
   const navigate = useNavigate();
   const pushToast = useToastStore((s) => s.push);
   const pushFailure = useToastStore((s) => s.pushFailure);
-  const cachedSpendable = useWalletCacheStore((s) => s.balances?.spendable ?? 0);
-  const [liveSpendable, setLiveSpendable] = useState<number | null>(null);
-  const spendable = liveSpendable ?? cachedSpendable;
+  const cachedBalances = useWalletCacheStore((s) => s.balances);
+  // A local read only stands until the shared cache moves: a wallet sync after it is newer.
+  const [live, setLive] = useState<{ spendable: number; over: typeof cachedBalances } | null>(null);
+  const spendable = live && live.over === cachedBalances ? live.spendable : cachedBalances?.spendable ?? 0;
 
   const chain = chainName(useConnectionStore((s) => s.status));
   const supported = chain === "regtest" || chain === "signet";
@@ -272,6 +274,7 @@ export function LightningRoutedSwap() {
   const [reports, setReports] = useState<LightningSwapReport[]>([]);
   const [pending, setPending] = useState<PendingLightningSwap[]>([]);
   const [pendingError, setPendingError] = useState(false);
+  const [pendingRetry, setPendingRetry] = useState(false);
   const [reportsError, setReportsError] = useState(false);
   const [recovering, setRecovering] = useState(false);
 
@@ -301,7 +304,11 @@ export function LightningRoutedSwap() {
     const [reps, pend] = await Promise.allSettled([listLightningSwapReports(), listPendingLightningSwaps()]);
     setReportsError(reps.status === "rejected");
     if (reps.status === "fulfilled") setReports(reps.value);
-    setPendingError(pend.status === "rejected");
+    // A recovery pass holds the wallet for a moment (one runs at every unlock); that is not a
+    // failure to report, and the retry below picks the list up once it lets go.
+    const busy = pend.status === "rejected" && isAppError(pend.reason) && pend.reason.code === "SWAP_IN_PROGRESS";
+    setPendingRetry(pend.status === "rejected");
+    setPendingError(pend.status === "rejected" && !busy);
     if (pend.status === "fulfilled") setPending(pend.value);
   }, []);
 
@@ -316,9 +323,11 @@ export function LightningRoutedSwap() {
   }, []);
 
   const loadBalance = useCallback(async () => {
+    // Stamped before the request: a sync landing while it is in flight then outranks it.
+    const over = useWalletCacheStore.getState().balances;
     try {
       const b = await getBalances();
-      setLiveSpendable(b.spendable);
+      setLive({ spendable: b.spendable, over });
     } catch {
       // Keep cached spendable when balance read fails.
     }
@@ -342,10 +351,10 @@ export function LightningRoutedSwap() {
   }, [loadOffers, loadSideData, loadProgress, loadBalance]);
 
   useEffect(() => {
-    if (!pending.length) return;
-    const timer = setInterval(() => void loadSideData(), 30_000);
+    if (!pending.length && !pendingRetry) return;
+    const timer = setInterval(() => void loadSideData(), pendingRetry ? 5_000 : 30_000);
     return () => clearInterval(timer);
-  }, [pending.length, loadSideData]);
+  }, [pending.length, pendingRetry, loadSideData]);
 
   const running =
     progress !== null &&
@@ -368,6 +377,7 @@ export function LightningRoutedSwap() {
       subscribe("ln-swap://finished", refresh),
       subscribe("ln-swap://settling", refresh),
       subscribe("ln-swap://failed", refresh),
+      subscribe("ln-swap://updated", refresh),
     ];
     return () => {
       for (const listener of listeners) void listener.then((stop) => stop());

@@ -155,24 +155,36 @@ export function WalletPage() {
   useEffect(() => {
     if (txFilter !== "lightning") return;
     let active = true;
+    // Loads can overlap (mount, then an event); only the latest may land.
+    let latest = 0;
+    // Polled while a swap is pending, in case the refresh its settling event triggered failed.
+    let anyPending = false;
     async function load() {
+      const seq = ++latest;
       try {
         const reports = await listLightningSwapReports();
-        if (active) {
+        if (active && seq === latest) {
+          anyPending = reports.some((r) => r.status === "pending");
           setLightningHistory(reports);
           setLightningError(false);
         }
       } catch {
-        if (active) setLightningError(true);
+        if (active && seq === latest) setLightningError(true);
       }
     }
     setLightningHistory(null);
     setLightningError(false);
     void load();
-    const unlisten = subscribe<string>("ln-swap://finished", load);
+    const listeners = ["ln-swap://finished", "ln-swap://settling", "ln-swap://updated"].map((event) =>
+      subscribe<string>(event, load),
+    );
+    const timer = setInterval(() => {
+      if (anyPending) void load();
+    }, 30_000);
     return () => {
       active = false;
-      void unlisten.then((stop) => stop());
+      clearInterval(timer);
+      for (const listener of listeners) void listener.then((stop) => stop());
     };
   }, [walletPath, txFilter]);
 
@@ -482,8 +494,18 @@ export function WalletPage() {
                       </span>
                     </span>
                     <span className="flex flex-col items-end gap-1 text-[11px] text-muted">
-                      <span>You receive (before claim mining fee) <SatsAmount sats={tx.receivedSats} className="text-foreground" /></span>
-                      <span>Router fees <SatsAmount sats={tx.firstFeeSats + tx.secondFeeSats} /></span>
+                      {tx.status === "finished" || tx.status === "pending" ? (
+                        <>
+                          <span>
+                            {tx.status === "finished" ? "You receive" : "To receive"} (before claim mining fee){" "}
+                            <SatsAmount sats={tx.receivedSats} className="text-foreground" />
+                          </span>
+                          <span>Router fees <SatsAmount sats={tx.firstFeeSats + tx.secondFeeSats} /></span>
+                        </>
+                      ) : (
+                        // Nothing reached the receiver, and the quoted router fees were never paid.
+                        <span>Sent <SatsAmount sats={tx.sentSats} className="text-foreground" /></span>
+                      )}
                     </span>
                   </Link>
                 );

@@ -5,6 +5,7 @@ import { operations } from "../../platform";
 import { Button } from "../ui/inputs";
 import { Identifier, Notice, SatsAmount } from "../ui/display";
 import { formatRelativeTime } from "../../lib/wallet-format";
+import { useToastStore } from "../../store/toast";
 import { spendingBlocked, useUnresolvedStore } from "../../store/unresolved";
 
 /**
@@ -104,10 +105,18 @@ const ROUTER_SPEND_LABELS: Record<string, string> = {
  */
 export function RouterUnresolvedPayments({ routerId }: { routerId: string }) {
   const [blocking, setBlocking] = useState<UnresolvedOperation[]>([]);
+  const [stale, setStale] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
+  const pushFailure = useToastStore((s) => s.pushFailure);
 
   const refresh = useCallback(async () => {
-    setBlocking(await operations.blocking(routerId).catch(() => []));
+    // A failed read is not an empty list: dropping the blockers would hide a held spend.
+    try {
+      setBlocking(await operations.blocking(routerId));
+      setStale(false);
+    } catch {
+      setStale(true);
+    }
   }, [routerId]);
 
   useEffect(() => {
@@ -126,6 +135,11 @@ export function RouterUnresolvedPayments({ routerId }: { routerId: string }) {
           not been confirmed, so sending, moving funds to or from the Lightning node, and opening
           channels are paused. Retrying now could send the same funds twice.
         </p>
+        {stale && (
+          <span className="text-[11.5px] text-subtle">
+            Portal could not refresh this list. It retries every minute.
+          </span>
+        )}
         {blocking.map((op) => (
           <div key={op.operationId} className="flex flex-col gap-2 border-t border-line pt-3">
             <span className="text-[12.5px] text-foreground">
@@ -149,8 +163,7 @@ export function RouterUnresolvedPayments({ routerId }: { routerId: string }) {
                 setWorking(op.operationId);
                 void operations
                   .acknowledge(op.operationId)
-                  .then(refresh)
-                  .catch(() => {})
+                  .then(refresh, (e) => pushFailure(e, "Could not allow a retry."))
                   .finally(() => setWorking(null));
               }}
             >

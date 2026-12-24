@@ -25,7 +25,7 @@ pub async fn recover_maker_lightning_swaps(
     router_id: String,
 ) -> Result<usize, AppError> {
     crate::native::ensure_main_window(&window)?;
-    maker_lightning::recover_maker_lightning_swaps(&state, router_id).await
+    maker_lightning::recover_maker_lightning_swaps(&state, router_id, None).await
 }
 
 #[tauri::command]
@@ -56,7 +56,7 @@ pub async fn fund_maker_node(
     fee_rate: Option<f64>,
 ) -> Result<String, AppError> {
     crate::native::ensure_main_window(&window)?;
-    maker_lightning::fund_maker_node(&state, router_id, amount_sats, fee_rate).await
+    maker_lightning::fund_maker_node(&state, router_id, None, amount_sats, fee_rate).await
 }
 
 #[tauri::command]
@@ -68,7 +68,7 @@ pub async fn sweep_maker_node(
     fee_rate: Option<u64>,
 ) -> Result<String, AppError> {
     crate::native::ensure_main_window(&window)?;
-    maker_lightning::sweep_maker_node(&state, router_id, amount_sats, fee_rate).await
+    maker_lightning::sweep_maker_node(&state, router_id, None, amount_sats, fee_rate).await
 }
 
 #[tauri::command]
@@ -85,6 +85,7 @@ pub async fn open_maker_channel(
     maker_lightning::open_maker_channel(
         &state,
         router_id,
+        None,
         peer,
         amount_sats,
         push_sats,
@@ -103,8 +104,15 @@ pub async fn close_maker_channel(
     force: bool,
 ) -> Result<(), AppError> {
     crate::native::ensure_main_window(&window)?;
-    maker_lightning::close_maker_channel(&state, router_id, user_channel_id, counterparty, force)
-        .await
+    maker_lightning::close_maker_channel(
+        &state,
+        router_id,
+        None,
+        user_channel_id,
+        counterparty,
+        force,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -136,5 +144,6 @@ pub async fn pay_maker_lightning_invoice(
     amount_sats: Option<u64>,
 ) -> Result<String, AppError> {
     crate::native::ensure_main_window(&window)?;
-    maker_lightning::pay_maker_lightning_invoice(&state, router_id, invoice, amount_sats).await
+    maker_lightning::pay_maker_lightning_invoice(&state, router_id, None, invoice, amount_sats)
+        .await
 }

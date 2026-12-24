@@ -9,7 +9,7 @@ import {
 } from "../../api/commands";
 import { LightningInvoiceField, useLightningInvoice } from "../../components/app/LightningInvoiceField";
 import { isAppError } from "../../api/types";
-import type { LightningPaymentStatus, RouterLightning, RouterLightningInvoice } from "../../api/types";
+import type { RouterLightning, RouterLightningInvoice } from "../../api/types";
 import {
   AddressQr,
   Card,
@@ -19,6 +19,7 @@ import {
   SatsAmount,
 } from "../../components/ui/display";
 import { Button, TextField } from "../../components/ui/inputs";
+import { type RouterLnPayment, useRouterLnPaymentsStore } from "../../store/router-ln-payments";
 import { useToastStore } from "../../store/toast";
 
 const LABEL = "font-mono text-[10.5px] uppercase tracking-[0.18em] text-subtle";
@@ -36,9 +37,13 @@ export function RouterLightningTx({
   const [loading, setLoading] = useState(true);
 
   const invoice = useLightningInvoice();
-  const [payment, setPayment] = useState<{ hash: string; status: LightningPaymentStatus } | null>(null);
+  const payment = useRouterLnPaymentsStore((s) => s.payments[routerId] ?? null);
+  const storePayment = useRouterLnPaymentsStore((s) => s.set);
+  const setPayment = (next: RouterLnPayment | null) => storePayment(routerId, next);
   const [payAmountInput, setPayAmountInput] = useState("");
-  const [paying, setPaying] = useState(false);
+  // From the store, not local state: a tab switch mid-submit remounts this, and must not
+  // reopen the Pay button while the first request is still in flight.
+  const paying = payment?.status === "submitting";
 
   const [recvAmountInput, setRecvAmountInput] = useState("");
   const [recvDesc, setRecvDesc] = useState("");
@@ -69,7 +74,7 @@ export function RouterLightningTx({
     async function check(hash: string) {
       const status = await getRouterLightningPayment(routerId, hash).catch(() => "unknown" as const);
       if (!active) return;
-      setPayment({ hash, status });
+      storePayment(routerId, { hash, status });
       if (status === "pending" || status === "unknown") {
         timer = setTimeout(() => void check(hash), 5000);
       } else {
@@ -81,7 +86,7 @@ export function RouterLightningTx({
       active = false;
       clearTimeout(timer);
     };
-  }, [pendingHash, routerId, refresh]);
+  }, [pendingHash, routerId, refresh, storePayment]);
 
   const openAmount = invoice.valid?.amountMsat === null;
   const payAmount = openAmount ? parsePositiveSats(payAmountInput) : null;
@@ -91,13 +96,18 @@ export function RouterLightningTx({
   async function submitPay() {
     if (!canPay || !invoice.valid || paying) return;
     const hash = invoice.valid.paymentHash;
-    setPaying(true);
+    const submission: RouterLnPayment = { hash, status: "submitting" };
+    setPayment(submission);
+    // Only the submission still in the slot may settle it; anything else has replaced it.
+    const current = () => useRouterLnPaymentsStore.getState().payments[routerId] === submission;
     try {
       await payRouterLightningInvoice(routerId, invoice.text.trim(), payAmount);
+      if (!current()) return;
       setPayment({ hash, status: "pending" });
       invoice.change("");
       setPayAmountInput("");
     } catch (e) {
+      if (!current()) return;
       const rejected = isAppError(e) && [
         "INVALID_INPUT", "LIGHTNING_PAYMENT_NOT_SUBMITTED", "LIGHTNING_INSUFFICIENT_FUNDS",
         "LIGHTNING_NOT_CONFIGURED", "LIGHTNING_INVALID_PEER", "ROUTER_NOT_RUNNING",
@@ -106,8 +116,6 @@ export function RouterLightningTx({
       setPayment(rejected ? null : { hash, status: "unknown" });
       setStale(true);
       pushFailure(e, rejected ? "Payment was not submitted." : "Payment status unknown. Check the node's payments before retrying, to avoid paying twice.");
-    } finally {
-      setPaying(false);
     }
   }
 
@@ -188,9 +196,10 @@ export function RouterLightningTx({
           />
         )}
         {payment && (
-          <Notice tone={payment.status === "settled" ? "success" : payment.status === "pending" ? "primary" : "warning"}>
+          <Notice tone={payment.status === "settled" ? "success" : payment.status === "pending" || paying ? "primary" : "warning"}>
             <span role="status">
               {payment.status === "settled" ? "Payment settled."
+                : paying ? "Submitting payment…"
                 : payment.status === "failed" ? "Payment failed."
                 : payment.status === "pending" ? "Payment pending. Waiting for the node to confirm."
                 : "Payment status unknown. Check the node before trying again."}

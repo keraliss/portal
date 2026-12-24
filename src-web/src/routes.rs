@@ -2,6 +2,7 @@
 //! the inventory does not carry cannot reach core no matter what a body contains.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Weak};
 
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -434,7 +435,7 @@ async fn durable(
     // Admission holds a spend back only for its own coins: a payment stuck on one wallet or
     // router cannot double-spend another's. Routers are shared across sessions, so their
     // spends are keyed by router, not by the caller's wallet.
-    let wallet_id = if ROUTER_SPENDS.contains(&name) {
+    let router_id = if ROUTER_SPENDS.contains(&name) || ROUTER_RUN_OPS.contains(&name) {
         let router_id = args
             .get("routerId")
             .and_then(Value::as_str)
@@ -444,13 +445,29 @@ async fn durable(
                     AppError::new(ErrorCode::InvalidInput, "routerId is required"),
                 )
             })?;
-        Some(portal_core::operations::router_owner(router_id))
+        Some(router_id.to_string())
     } else {
-        state
+        None
+    };
+    let wallet_id = match &router_id {
+        Some(router_id) if ROUTER_SPENDS.contains(&name) => {
+            Some(portal_core::operations::router_owner(router_id))
+        }
+        _ => state
             .runtime
             .wallet_of(&caller.session)
-            .map(|dir| dir.display().to_string())
+            .map(|dir| dir.display().to_string()),
     };
+    // The run the request was made against: a stop and restart in between, maybe with new node
+    // settings, must not let it act on the replacement node and its funds. With no run yet, an
+    // empty `Weak` matches none, so one started in between is refused too.
+    let run = router_id.as_deref().map(|router_id| {
+        let makers = state.runtime.makers.lock().unwrap_or_else(|e| e.into_inner());
+        makers
+            .get(router_id)
+            .and_then(|entry| entry.runtime.as_ref())
+            .map_or_else(Weak::new, |runtime| Arc::downgrade(&runtime.server))
+    });
     match state.journal.admit(&key, name, wallet_id, 0, &args)? {
         portal_core::operations::Admission::Replayed(record) => {
             // Not an error: this is the answer the client came back for.
@@ -458,7 +475,8 @@ async fn durable(
                 .into_response())
         }
         portal_core::operations::Admission::Accepted(record) => {
-            let ctx = state.ctx(caller);
+            let mut ctx = state.ctx(caller);
+            ctx.run = run;
             let journal = state.journal.clone();
             let run = operation.run;
             let id = record.operation_id.clone();
@@ -504,6 +522,15 @@ const ROUTER_SPENDS: [&str; 4] = [
     "open_maker_channel",
 ];
 
+/// Router operations, beyond its spends, that must act only on the run they were accepted
+/// against.
+const ROUTER_RUN_OPS: [&str; 4] = [
+    "close_maker_channel",
+    "pay_maker_lightning_invoice",
+    "recover_maker_lightning_swaps",
+    "stop_maker",
+];
+
 fn definite_failure(name: &str, code: ErrorCode) -> bool {
     use ErrorCode::*;
     match code {
@@ -524,11 +551,11 @@ fn definite_failure(name: &str, code: ErrorCode) -> bool {
         SensitiveOperationInProgress => {
             name == "start_lightning_routed_swap" || ROUTER_SPENDS.contains(&name)
         }
-        RouterBusy => name == "stop_maker",
+        // fund_maker_node only returns it from the recheck just before signing.
+        RouterBusy => name == "stop_maker" || name == "fund_maker_node",
+        // Each of these resolves the router's runtime before doing anything else.
         RouterNotInitialized | RouterNotFound | RouterNotRunning => {
-            name == "pay_maker_lightning_invoice"
-                || name == "stop_maker"
-                || ROUTER_SPENDS.contains(&name)
+            ROUTER_SPENDS.contains(&name) || ROUTER_RUN_OPS.contains(&name)
         }
         LightningNodeError => name == "fund_maker_node",
         _ => false,
@@ -636,6 +663,19 @@ mod tests {
     fn stop_refused_for_inflight_swaps_is_definite() {
         assert!(definite_failure("stop_maker", ErrorCode::RouterBusy));
         assert!(!definite_failure("stop_maker", ErrorCode::Internal));
+    }
+
+    #[test]
+    fn a_restarted_router_refuses_every_run_bound_operation_definitely() {
+        for name in super::ROUTER_SPENDS.iter().chain(super::ROUTER_RUN_OPS.iter()) {
+            assert!(definite_failure(name, ErrorCode::RouterNotRunning), "{name}");
+        }
+    }
+
+    #[test]
+    fn node_funding_refused_while_the_router_is_busy_is_definite() {
+        assert!(definite_failure("fund_maker_node", ErrorCode::RouterBusy));
+        assert!(!definite_failure("sweep_maker_node", ErrorCode::RouterBusy));
     }
 
     #[test]

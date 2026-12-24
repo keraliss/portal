@@ -1375,6 +1375,7 @@ export function SwapPage() {
               groupId="swap-protocol"
               value={protocol}
               onChange={(next) => {
+                if (next === protocol) return;
                 setProtocol(next);
                 setSelectedRouters([]);
               }}

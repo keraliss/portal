@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime};
 
@@ -65,6 +65,24 @@ pub struct MakerHandle {
     /// Its wallet was seen without a confirmed recovery phrase. Only known once a create or start
     /// has opened the wallet, which a stopped router's password-sealed file allows no other way.
     pub phrase_unsaved: bool,
+}
+
+/// One run of a router, for a request accepted against it. Holding the `Weak` keeps the
+/// server's allocation, so a replacement server can never reuse its address.
+pub type MakerRun = Weak<MakerServer>;
+
+impl MakerHandle {
+    /// The current runtime, refused when the caller is tied to a run this is not.
+    pub fn runtime_of(&self, run: Option<&MakerRun>) -> Result<&MakerRuntime, AppError> {
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or_else(AppError::maker_not_initialized)?;
+        if run.is_some_and(|run| !std::ptr::eq(run.as_ptr(), Arc::as_ptr(&runtime.server))) {
+            return Err(AppError::router_restarted());
+        }
+        Ok(runtime)
+    }
 }
 
 /// Identifies one client of the runtime: a browser session on the web, the window on desktop.
@@ -283,11 +301,12 @@ impl AppState {
             .iter()
             .filter(|entry| {
                 entry.runtime.as_ref().is_some_and(|runtime| {
-                    // Poisoned reads as in flight: unknown must not drop the warning.
+                    // Poisoned or held reads as in flight: unknown must not drop the warning,
+                    // and `idle_now` callers hold gates that must not wait on a swap's lock.
                     runtime
                         .server
                         .ln_swaps
-                        .lock()
+                        .try_lock()
                         .map_or(true, |swaps| !swaps.is_empty())
                 })
             })

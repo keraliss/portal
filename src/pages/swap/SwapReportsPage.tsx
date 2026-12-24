@@ -1,7 +1,8 @@
 import { RefreshCw, Zap } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { getRecoveryStatus, listLightningSwapReports, listSwapReports } from "../../api/commands";
+import { subscribe } from "../../api/transport";
 import type { LightningSwapReport, SwapReportSummary, SwapStatus } from "../../api/types";
 import { BackButton, Card, Identifier, SatsAmount, StatStrip, StatusChip } from "../../components/ui/display";
 import { SegmentedToggle, SortToggle } from "../../components/ui/inputs";
@@ -64,9 +65,6 @@ export function SwapReportsPage() {
         setReports([]);
         pushFailure(e, "Failed to load swap reports.");
       });
-    void listLightningSwapReports()
-      .then(setLnReports)
-      .catch(() => setLnError(true));
     // The wait is a property of the contract pool rather than of any one swap, so it comes from
     // the recovery read rather than from the rows. Best-effort: a row without it simply shows no
     // countdown, which is how it read before.
@@ -75,6 +73,39 @@ export function SwapReportsPage() {
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Loads overlap (mount, events, the poll); only the latest may land.
+  const lnSeq = useRef(0);
+  const loadLnReports = useCallback(async () => {
+    const seq = ++lnSeq.current;
+    try {
+      const next = await listLightningSwapReports();
+      if (seq === lnSeq.current) {
+        setLnReports(next);
+        setLnError(false);
+      }
+    } catch {
+      if (seq === lnSeq.current) setLnError(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadLnReports();
+    const listeners = ["ln-swap://finished", "ln-swap://settling", "ln-swap://updated"].map((event) =>
+      subscribe<string>(event, () => void loadLnReports()),
+    );
+    return () => {
+      lnSeq.current++;
+      for (const listener of listeners) void listener.then((stop) => stop());
+    };
+  }, [loadLnReports]);
+
+  const lnPending = lnReports?.some((r) => r.status === "pending") ?? false;
+  useEffect(() => {
+    if (!lnPending) return;
+    const timer = setInterval(() => void loadLnReports(), 30_000);
+    return () => clearInterval(timer);
+  }, [lnPending, loadLnReports]);
 
   const filtered = useMemo(() => {
     const rows = (reports ?? []).filter((r) =>
@@ -138,7 +169,8 @@ export function SwapReportsPage() {
       </div>
 
       {mode === "lightning" ? (
-        lnError ? (
+        // A failed refresh keeps the rows already shown.
+        lnError && lnReports === null ? (
           <p className="py-8 text-center text-[13px] text-warning">Could not read Lightning reports.</p>
         ) : lnReports === null ? (
           <div className="grid flex-1 place-items-center gap-2.5 text-center text-[13px] text-subtle">

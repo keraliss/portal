@@ -707,11 +707,14 @@ pub(super) fn reconcile(
                 p.report = Some(report.clone());
             }
         }
-        if status == LightningReportStatusDto::Finished {
-            state
-                .events
-                .publish_for(wallet, AppEvent::LnSwapFinished(id));
-        }
+        let event = match status {
+            LightningReportStatusDto::Finished => AppEvent::LnSwapFinished(id),
+            LightningReportStatusDto::Refunded | LightningReportStatusDto::Failed => {
+                AppEvent::LnSwapUpdated(id)
+            }
+            _ => continue,
+        };
+        state.events.publish_for(wallet, event);
     }
     unsettled
 }

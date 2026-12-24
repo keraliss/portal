@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use portal_core::error::{AppError, ErrorCode};
 use portal_core::ops;
-use portal_core::state::{AppState, SessionId, TakerInstance};
+use portal_core::state::{AppState, MakerRun, SessionId, TakerInstance};
 use portal_core::types::*;
 use serde_json::Value;
 use uuid::Uuid;
@@ -23,6 +23,8 @@ type Run = fn(Ctx, Value) -> Pin<Box<dyn Future<Output = Result<Value, AppError>
 pub struct Ctx {
     pub rt: Arc<AppState>,
     pub session: SessionId,
+    /// The router run a durable router operation was accepted against; it must act on no other.
+    pub run: Option<MakerRun>,
 }
 
 impl Ctx {
@@ -1112,6 +1114,7 @@ pub static DURABLE: &[Operation] = &[
                 &ops::maker_wallet::send_maker_to_address(
                     &ctx.rt,
                     body.router_id,
+                    ctx.run.as_ref(),
                     body.address,
                     body.amount_sats,
                     body.fee_rate,
@@ -1146,6 +1149,7 @@ pub static DURABLE: &[Operation] = &[
                 &ops::maker_lightning::fund_maker_node(
                     &ctx.rt,
                     body.router_id,
+                    ctx.run.as_ref(),
                     body.amount_sats,
                     body.fee_rate,
                 )
@@ -1167,6 +1171,7 @@ pub static DURABLE: &[Operation] = &[
                 &ops::maker_lightning::sweep_maker_node(
                     &ctx.rt,
                     body.router_id,
+                    ctx.run.as_ref(),
                     body.amount_sats,
                     body.fee_rate,
                 )
@@ -1190,6 +1195,7 @@ pub static DURABLE: &[Operation] = &[
                 &ops::maker_lightning::open_maker_channel(
                     &ctx.rt,
                     body.router_id,
+                    ctx.run.as_ref(),
                     body.peer,
                     body.amount_sats,
                     body.push_sats,
@@ -1214,6 +1220,7 @@ pub static DURABLE: &[Operation] = &[
                 &ops::maker_lightning::close_maker_channel(
                     &ctx.rt,
                     body.router_id,
+                    ctx.run.as_ref(),
                     body.user_channel_id,
                     body.counterparty,
                     body.force,
@@ -1259,6 +1266,7 @@ pub static DURABLE: &[Operation] = &[
                 &ops::maker_lightning::pay_maker_lightning_invoice(
                     &ctx.rt,
                     body.router_id,
+                    ctx.run.as_ref(),
                     body.invoice,
                     body.amount_sats,
                 )
@@ -1335,7 +1343,14 @@ pub static DURABLE: &[Operation] = &[
                 router_id: String,
             }
             let body: Args = parse(args)?;
-            encode(&ops::maker_lightning::recover_maker_lightning_swaps(&ctx.rt, body.router_id).await?)
+            encode(
+                &ops::maker_lightning::recover_maker_lightning_swaps(
+                    &ctx.rt,
+                    body.router_id,
+                    ctx.run.as_ref(),
+                )
+                .await?,
+            )
         })
     }),
     op("recover_lightning_swaps", true, |ctx, args| {
@@ -1366,7 +1381,7 @@ pub static DURABLE: &[Operation] = &[
                 router_id: String,
             }
             let body: Args = parse(args)?;
-            encode(&ops::maker::stop_maker(&ctx.rt, body.router_id).await?)
+            encode(&ops::maker::stop_maker(&ctx.rt, body.router_id, ctx.run.as_ref()).await?)
         })
     }),
     op("update_maker_settings", true, |ctx, args| {

@@ -38,7 +38,8 @@ export function useLightningInvoice() {
   const expiresIn = decoded ? decoded.expiresAt - now : 0;
   const error = typeof result === "string" ? result
     : !decoded ? null
-    : decoded.network !== (network === "testnet4" ? "testnet" : network) ? `This invoice is for ${decoded.network}, but Portal is on a different network.`
+    // Unknown network: let the router, which re-checks it, be the judge.
+    : network && decoded.network !== (network === "testnet4" ? "testnet" : network) ? `This invoice is for ${decoded.network}, but Portal is on a different network.`
     : expiresIn <= 0 ? "This invoice has expired."
     : decoded.amountMsat === 0 || (decoded.amountMsat !== null && !Number.isSafeInteger(decoded.amountMsat))
       ? "Unsupported invoice amount."
