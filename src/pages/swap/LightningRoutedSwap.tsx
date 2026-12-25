@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   clearLightningSwapProgress,
-  getBalances,
   getBtcPrice,
   getLightningSwapProgress,
   getOffers,
@@ -41,6 +40,7 @@ import { formatNumber, formatUnitAmount, parsePositiveSats, type Unit, useUnitAm
 import { chainName, useConnectionStore } from "../../store/connection";
 import { useToastStore } from "../../store/toast";
 import { useWalletCacheStore } from "../../store/wallet-cache";
+import { hydrateWalletCache } from "../../lib/wallet-sync";
 import { SwapCircuit } from "./circuit/SwapCircuit";
 import type { CircuitView } from "./circuit/useSwapCircuit";
 
@@ -262,10 +262,7 @@ export function LightningRoutedSwap() {
   const navigate = useNavigate();
   const pushToast = useToastStore((s) => s.push);
   const pushFailure = useToastStore((s) => s.pushFailure);
-  const cachedBalances = useWalletCacheStore((s) => s.balances);
-  // A local read only stands until the shared cache moves: a wallet sync after it is newer.
-  const [live, setLive] = useState<{ spendable: number; over: typeof cachedBalances } | null>(null);
-  const spendable = live && live.over === cachedBalances ? live.spendable : cachedBalances?.spendable ?? 0;
+  const spendable = useWalletCacheStore((s) => s.balances?.spendable ?? 0);
 
   const chain = chainName(useConnectionStore((s) => s.status));
   const supported = chain === "regtest" || chain === "signet";
@@ -323,14 +320,8 @@ export function LightningRoutedSwap() {
   }, []);
 
   const loadBalance = useCallback(async () => {
-    // Stamped before the request: a sync landing while it is in flight then outranks it.
-    const over = useWalletCacheStore.getState().balances;
-    try {
-      const b = await getBalances();
-      setLive({ spendable: b.spendable, over });
-    } catch {
-      // Keep cached spendable when balance read fails.
-    }
+    // Keeps the cached balance when the read fails.
+    await hydrateWalletCache().catch(() => {});
   }, []);
 
   useEffect(() => {

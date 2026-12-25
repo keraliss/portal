@@ -434,8 +434,12 @@ async fn durable(
 
     // Admission holds a spend back only for its own coins: a payment stuck on one wallet or
     // router cannot double-spend another's. Routers are shared across sessions, so their
-    // spends are keyed by router, not by the caller's wallet.
-    let router_id = if ROUTER_SPENDS.contains(&name) || ROUTER_RUN_OPS.contains(&name) {
+    // operations are keyed by router, not by the caller's wallet: a session ending must not hide
+    // the outcome of a payment the router may still make.
+    let router_id = if ROUTER_SPENDS.contains(&name)
+        || ROUTER_RUN_OPS.contains(&name)
+        || name == "create_maker_lightning_invoice"
+    {
         let router_id = args
             .get("routerId")
             .and_then(Value::as_str)
@@ -450,10 +454,8 @@ async fn durable(
         None
     };
     let wallet_id = match &router_id {
-        Some(router_id) if ROUTER_SPENDS.contains(&name) => {
-            Some(portal_core::operations::router_owner(router_id))
-        }
-        _ => state
+        Some(router_id) => Some(portal_core::operations::router_owner(router_id)),
+        None => state
             .runtime
             .wallet_of(&caller.session)
             .map(|dir| dir.display().to_string()),

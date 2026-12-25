@@ -157,19 +157,23 @@ export function WalletPage() {
     let active = true;
     // Loads can overlap (mount, then an event); only the latest may land.
     let latest = 0;
-    // Polled while a swap is pending, in case the refresh its settling event triggered failed.
-    let anyPending = false;
+    // Polled while a swap is pending or the last read failed: a refresh an event triggered can
+    // fail, and recovery does not repeat the event.
+    let poll = false;
     async function load() {
       const seq = ++latest;
       try {
         const reports = await listLightningSwapReports();
         if (active && seq === latest) {
-          anyPending = reports.some((r) => r.status === "pending");
+          poll = reports.some((r) => r.status === "pending");
           setLightningHistory(reports);
           setLightningError(false);
         }
       } catch {
-        if (active && seq === latest) setLightningError(true);
+        if (active && seq === latest) {
+          poll = true;
+          setLightningError(true);
+        }
       }
     }
     setLightningHistory(null);
@@ -179,7 +183,7 @@ export function WalletPage() {
       subscribe<string>(event, load),
     );
     const timer = setInterval(() => {
-      if (anyPending) void load();
+      if (poll) void load();
     }, 30_000);
     return () => {
       active = false;
@@ -198,7 +202,13 @@ export function WalletPage() {
           ).map((tx) => ({ kind: "onchain", tx }));
     const dir = sortDir[txSort] === "asc" ? 1 : -1;
     if (txSort === "amount") {
-      const amount = (row: HistoryRow) => row.kind === "lightning" ? row.tx.receivedSats : Math.abs(row.tx.amountSats);
+      // The amount each row shows: a refunded or failed swap shows what was sent.
+      const amount = (row: HistoryRow) =>
+        row.kind === "onchain"
+          ? Math.abs(row.tx.amountSats)
+          : row.tx.status === "finished" || row.tx.status === "pending"
+            ? row.tx.receivedSats
+            : row.tx.sentSats;
       rows.sort((a, b) => (amount(a) - amount(b)) * dir);
     } else {
       // By when Portal first saw it, the time each row shows. Without that, a transaction

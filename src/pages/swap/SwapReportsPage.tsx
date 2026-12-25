@@ -100,12 +100,14 @@ export function SwapReportsPage() {
     };
   }, [loadLnReports]);
 
-  const lnPending = lnReports?.some((r) => r.status === "pending") ?? false;
+  // Also after a failed read: a refresh an event triggered can fail, and recovery does not
+  // repeat the event.
+  const lnPoll = lnError || (lnReports?.some((r) => r.status === "pending") ?? false);
   useEffect(() => {
-    if (!lnPending) return;
+    if (!lnPoll) return;
     const timer = setInterval(() => void loadLnReports(), 30_000);
     return () => clearInterval(timer);
-  }, [lnPending, loadLnReports]);
+  }, [lnPoll, loadLnReports]);
 
   const filtered = useMemo(() => {
     const rows = (reports ?? []).filter((r) =>
